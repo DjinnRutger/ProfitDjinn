@@ -330,6 +330,62 @@ Expenses or behind **Bank accounts** (Settings > Features, `banking_enabled`, of
 - Smoke: `tools/Smoke/Smoke-PurchaseOrders.ps1`. `ParityTests` counts the settings rows a 1.x
   database gains (24 since 2.9).
 
+## 2.10: Stripe pay-online links
+
+Off by default (`stripe_enabled`, Settings > Online Payments); `StripeService.Enabled` needs the
+switch on **and** a key saved. Code in `src/ProfitDjinn.Core/StripePay/` (namespace `StripePay`,
+not `Stripe`, which clashes with Stripe.net; the gateway aliases the SDK as `SN`), matching in
+`Rules/CustomerMatch`, line mapping in `Rules/StripeLines`, screens in `Pages/StripeUi.cs` and
+`Pages/StripeCustomersPage.cs`. No 1.x table touched: `external_links` and `stripe_auto_send`.
+
+- **No webhooks: polling.** `StripeService.Sync` runs at start (after recurring generation and
+  sending), every 15 minutes (`MainWindow.StartStripeSync`), and from Sync with Stripe / Sync Now.
+  It works from the local side: every unsettled linked invoice is fetched and its paid
+  `invoice_payments` listed. Only payments with a PaymentIntent are money in; out-of-band ones
+  are ours. `stripe_last_sync` is display only.
+- **Never a silent create.** A Stripe customer is created only from the Link dialog's "Create a
+  new Stripe customer" choice, and `CreateCustomer` refuses while a Likely-or-better match exists
+  unless `despiteSimilar` (set only after the "Possible duplicate" confirm). Linking is always the
+  user's choice. A Stripe customer linked to one local customer cannot be linked to another.
+- **Network calls never run inside a SQLite transaction.** Read, commit, call Stripe, then write
+  the link. A sync writes the payment (`InvoiceService.RecordPaymentIn`), its `payment` link and
+  the fee expense in one transaction, so a crash cannot record it twice.
+- **Idempotency keys** are `pd-{install}-{kind}-{id}-{hash(created_at+number)}-{attempt}`: SQLite
+  reuses a freed row id, so the id alone could replay an old invoice's create.
+- **A finalized Stripe invoice cannot change.** While one is open, `StripeLinks.RequireNotOpen`
+  refuses: line or customer edits, invoice delete, customer delete, a partial payment or credit.
+  A full hand payment is allowed and the next sync marks the Stripe invoice `paid_out_of_band`.
+  Void in Stripe clears the way (the voided link's `local_id` goes NULL so Send Again works).
+- **Every path that deletes invoices, payments, customers or schedules cleans its links**
+  (`StripeLinks.ForgetInvoices/ForgetPayments/ForgetCustomer/ForgetSchedules`), like the
+  `BankService.Unlink*` rule. A forgotten payment link keeps its row with `local_id` NULL so the
+  next sync does not import the payment again. New delete paths must do the same.
+- **Fees**: payment intent -> latest charge -> balance transaction fee. An unsettled fee is retried
+  on later syncs; fees wait (kept in the link's data) while Expenses is off. Vendor "Stripe",
+  category `stripe_fee_category_id` or "Interest & Bank Fees". With Banking on and
+  `stripe_deposit_account_id` set, the payment is deposited there and the fee posted beside it
+  (`BankService.LabelAsFee`).
+- **Test vs live**: mode comes from the key prefix; every link stores `Livemode`; sync skips
+  links from the other mode and sending refuses a customer linked in the other mode.
+- **Key**: DPAPI (current user, with entropy) in `stripe.key` next to the database, never in the
+  database or a backup. `pk_` keys are refused.
+- `PaymentMethods.Stripe` is not in `PaymentMethods.All`: nobody records a Stripe payment by hand
+  (`RecordPayment` refuses it). 1.x shows it as "Stripe": `Payment.method_label` falls back to
+  `method.title()` for a value not in its label list.
+- **Tests and smoke never reach Stripe.** `FakeStripeGateway` (in memory, or a JSON file).
+  `PROFITDJINN_STRIPE_FAKE=1` with `PROFITDJINN_DATA_DIR` makes the app use
+  `<data>\stripe-fake.json`. `tools/Smoke/Smoke-Stripe.ps1` seeds it, links a typo'd customer to
+  the existing Stripe one, sends, pays in the file, syncs, and checks the database.
+- **Verified against real Stripe test mode** (2026-12-04) by `StripeLiveTests`: set
+  `PROFITDJINN_STRIPE_TEST_KEY` to a test key and run `dotnet test --filter StripeLiveTests`
+  (skipped without it). Run it after any gateway change. It used a full `sk_test_` key: the
+  restricted-key permission list (README, Settings help) is still from the API reference only.
+- **Stripe refuses a `send_invoice` invoice for a customer with no email** (the first live run
+  found it; the fake now enforces it). `SendInvoice` re-reads a no-email Stripe customer (the
+  email may have been added in the Dashboard) and refuses before creating anything if still none.
+- Background syncs (start-up, timer) only show a notice, never `Reload`: a reload rebuilds the
+  page and loses a half-typed form. The same background problem is shown once, not every tick.
+
 ## 1.x reference (Flask, in legacy/)
 
 Everything below describes the 1.x code in `legacy/`. It stays accurate for that code.

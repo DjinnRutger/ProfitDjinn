@@ -91,6 +91,9 @@ public static class Routes
     public static Func<AppPage> BankAccount(MainWindow s, long id) => Bank(s, () => new BankAccountPage(s, id));
     public static Func<AppPage> Reconcile(MainWindow s, long id) => Bank(s, () => new ReconcilePage(s, id));
 
+    // ---- 2.10 Stripe (Settings > Online Payments): opens Settings while Stripe is off or has no key.
+    public static Func<AppPage> StripeCustomers(MainWindow s) => () => s.Store.Stripe.Enabled ? new StripeCustomersPage(s) : new SettingsPage(s, "payments");
+
     /// <summary>
     /// A sidebar key, or "name:id" for one record (customer:3, invoice:7, workorder:3 by customer,
     /// bill:2 by work order, upcoming:4 by recurring invoice). The --page start argument uses this.
@@ -157,6 +160,7 @@ public static class Routes
         "expensecategories" => ExpenseCategories(s),
         "profit" => Profit(s),
         "profitaccrual" => Profit(s, null, ProfitBasis.Accrual),
+        "stripecustomers" => StripeCustomers(s),
         _ => Dashboard(s),
     };
 }

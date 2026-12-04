@@ -1,6 +1,15 @@
 # Stripe readiness
 
-ProfitDjinn does not talk to Stripe. This note records how 2.4's recurring invoices were
+**Built in 2.10** (pay-online links; see the 2.10 section of `CLAUDE.md` for the rules the
+code keeps). What follows is the 2.4 design note it grew from, kept for the reasoning. Where
+2.10 differs: payments are polled, not webhooks (a desktop app has no address Stripe can
+call); the auto-send choice for a schedule is its own table, `stripe_auto_send`, not an
+`external_links` entity; `external_links` entities are `customer`, `invoice` and `payment`
+(`inpay_...`, Stripe's invoice payment id); and the settings rows are not seeded, so the
+parity settings allowance did not change. Still not built: `charge_automatically` (saved
+cards), Stripe subscriptions, refunds, payout import.
+
+ProfitDjinn did not talk to Stripe before 2.10. This note records how 2.4's recurring invoices were
 shaped so that an **optional** Stripe integration (off by default, turned on per user) can be
 added later without undoing anything. Check every Stripe detail below against Stripe's
 current API reference when the work starts; it is a design aid, not a spec.

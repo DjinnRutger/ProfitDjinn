@@ -26,6 +26,10 @@ public static class PaymentMethods
     public const string Check = "check";
     public const string Other = "other";
 
+    /// <summary>2.10. Recorded by the Stripe sync only, so it is not in <see cref="All"/> (the dialogs list All).
+    /// <see cref="Label"/> shows it as "Stripe", and 1.x shows it the same way (str.title()).</summary>
+    public const string Stripe = "stripe";
+
     public static readonly IReadOnlyList<(string Value, string Label)> All = new[]
     {
         ("cash", "Cash"),

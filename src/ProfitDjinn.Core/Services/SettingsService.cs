@@ -40,11 +40,13 @@ public sealed class SettingsService
     public IReadOnlyList<Setting> All() =>
         _db.Run(db => db.Query<Setting>("SELECT * FROM settings ORDER BY category, \"key\"").ToList());
 
-    /// <summary>Saves several values at once (Settings "Save All").</summary>
+    /// <summary>Saves several values at once (Settings "Save All"). A key with no row yet is
+    /// created as a text setting, as <see cref="Set"/> does (2.10: the Stripe settings are not seeded).</summary>
     public void SetMany(IReadOnlyDictionary<string, string> values) => _db.InTransaction((db, tx) =>
     {
         foreach (var (key, value) in values)
-            db.Execute("UPDATE settings SET value = @value WHERE \"key\" = @key", new { key, value }, tx);
+            if (db.Execute("UPDATE settings SET value = @value WHERE \"key\" = @key", new { key, value }, tx) == 0)
+                db.Execute("INSERT INTO settings (\"key\", value, type, category) VALUES (@key, @value, 'text', 'general')", new { key, value }, tx);
     });
 
     /// <summary>The colour theme. 1.x kept it per user, so the first user's choice carries over.</summary>

@@ -57,6 +57,7 @@ public sealed class CustomerDetailPage : AppPage
         if (!string.IsNullOrEmpty(c.Email)) Pair("Email", Ui.Link(c.Email, () => CustomersPage.MailTo(c.Email!), bold: false).Also(l => { l.FontSize = 14.4; l.TextWrapping = TextWrapping.Wrap; }));
         Pair("Status", c.IsActive ? Ui.Badge("Active", "success75") : Ui.Badge("Inactive", "secondary"));
         left.Children.Add(Ui.Card(info, "Contact Info", "person-vcard").Margin(0, 0, 0, 24));
+        if (StripeUi.CustomerCard(Shell, c) is { } stripe) left.Children.Add(stripe.Margin(0, 0, 0, 24));
 
         double credit = c.AccountCredit, outstanding = c.TotalOutstanding;
         var money = new Grid();

@@ -69,8 +69,32 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
   your statement. Payments can say which account the money went to. Never changes invoices.
 - **Recurring revenue**: the Recurring Invoices page shows monthly and yearly recurring
   revenue and active clients.
+- **Online payments with Stripe** (optional, off until you turn it on in **Settings > Online
+  Payments** and paste a key from your own Stripe account). **Send with Stripe** on an invoice
+  creates the same invoice in Stripe, which emails it with a pay-online link (card or bank) and
+  hosts the payment page; the link also prints on the invoice PDF. Recurring invoices can be
+  sent this way automatically. When the customer pays, ProfitDjinn records the payment and marks
+  the invoice paid the next time it syncs (at start, every 15 minutes while open, or **Sync with
+  Stripe** on the Invoices page; a desktop app cannot be notified by Stripe, so it asks), and
+  records Stripe's fee as an expense when Expenses is on.
+  - **No duplicate customers.** The first time a customer is sent an invoice, ProfitDjinn shows
+    the Stripe customers that look like the same person (same email or phone, the same name
+    written differently, or a typo) and you pick one, or confirm creating a new one. **Match
+    Customers to Stripe** in Settings does this for everyone at once. A linked customer's page
+    shows who Stripe bills and any difference in name or email.
+  - **Email required.** Stripe will only send a pay-online invoice to a customer with an email
+    address, so add it to the customer in your Stripe Dashboard before sending.
+  - **Key:** a restricted key (Stripe Dashboard > Developers > API keys) is safer than the
+    secret key. Give it **Write** on Customers, Invoices and Invoice items, and **Read** on
+    Payment intents, Charges and Balance transactions (taken from Stripe's API reference; the
+    beta was tested with a full test-mode secret key, not yet with a restricted one). A test key (`rk_test_...`) works with
+    Stripe's test mode and moves no real money.
+  - Once sent, the Stripe invoice cannot change, so ProfitDjinn refuses to change its lines or
+    customer, delete it, or take a partial payment or credit on it until you **Void in Stripe**
+    (and send again). Paying it in full by cash or check here tells Stripe it was paid, so the
+    customer is not chased.
 - **Settings** is grouped into sections (Business, Features, Invoices, Purchase Orders, Work Orders, Expenses,
-  Appearance, Security, Backup, Updates). Changes are saved with the **Save Changes** bar that
+  Online Payments, Appearance, Security, Backup, Updates). Changes are saved with the **Save Changes** bar that
   appears at the bottom when you change something.
 - **Updates**: once a day ProfitDjinn checks GitHub for a newer version and, if there is one,
   shows an "Update available" badge at the bottom of the window that opens the release page.
@@ -94,6 +118,8 @@ Everything is in one SQLite file, `%LOCALAPPDATA%\ProfitDjinn\app.db`. Replacing
   five are kept. To go back, restore one of those from Backup & Restore.
 - To move to a new PC: back up, install the exe there, restore.
 - Custom logo and sidebar icon: `%LOCALAPPDATA%\ProfitDjinn\branding\`.
+- **Stripe key**: `%LOCALAPPDATA%\ProfitDjinn\stripe.key`, encrypted for your Windows account
+  only. It is never in the database or a backup: on a new PC, paste the key again.
 
 ## Coming from 1.x
 

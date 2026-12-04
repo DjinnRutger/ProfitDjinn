@@ -303,6 +303,7 @@ public sealed class RecurringInvoiceService
     /// <summary>Removes schedules, their lines and their runs. The invoices they made are not touched.</summary>
     internal static void DeleteSchedules(SqliteConnection db, SqliteTransaction tx, string where, object args)
     {
+        StripePay.StripeLinks.ForgetSchedules(db, tx, where, args);
         db.Execute($"DELETE FROM recurring_invoice_lines WHERE recurring_id IN (SELECT id FROM recurring_invoices WHERE {where})", args, tx);
         db.Execute($"DELETE FROM recurring_invoice_runs WHERE recurring_id IN (SELECT id FROM recurring_invoices WHERE {where})", args, tx);
         db.Execute($"DELETE FROM recurring_invoices WHERE {where}", args, tx);

@@ -1,0 +1,276 @@
+<#
+  2.10. Stripe pay-online links end to end, against a pretend Stripe, driven through UI
+  Automation on a throwaway data folder.
+
+    .\tools\Smoke\Smoke-Stripe.ps1 -Exe <ProfitDjinn.exe> [-DataDir <empty folder>]
+
+  No network and no Stripe account: PROFITDJINN_STRIPE_FAKE=1 (honoured only with
+  PROFITDJINN_DATA_DIR) makes the app talk to a pretend Stripe kept in stripe-fake.json in the
+  data folder. The script seeds that file with a Stripe customer "Smoke Plumbing, LLC", then:
+  turns Expenses and Stripe on, saves a test key, creates an invoice for a new local customer
+  typed with a typo ("Smoke Plumbng"), sends it with Stripe, and must be offered the existing
+  Stripe customer instead of creating a duplicate. It links that one, sends, pays the invoice in
+  the pretend Stripe, presses Sync with Stripe, and checks the Match Customers page. Then it
+  closes the app and checks the database and the pretend Stripe with Python. Off-screen, never
+  takes focus. Exits 1 on the first step that does not happen.
+#>
+param(
+  [Parameter(Mandatory)] [string] $Exe,
+  [string] $DataDir = (Join-Path $env:TEMP ("profitdjinn-stripe-" + [guid]::NewGuid().ToString("N")))
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+
+$real = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ProfitDjinn'
+$DataDir = [System.IO.Path]::GetFullPath($DataDir)
+if ($DataDir.TrimEnd('\') -ieq $real) { throw "Refusing to run against the real data folder." }
+New-Item -ItemType Directory -Force $DataDir | Out-Null
+if (Test-Path (Join-Path $DataDir 'app.db')) { throw "$DataDir already has an app.db. Give an empty folder." }
+$fake = Join-Path $DataDir 'stripe-fake.json'
+
+# Windows PowerShell mangles quotes in a `python -c` argument, so each snippet runs from a file.
+function Run-Python([string] $code, [string] $file) {
+  $path = Join-Path $DataDir $file
+  Set-Content -Path $path -Value $code -Encoding ascii
+  & python -I $path @args
+}
+
+# The pretend Stripe account already has the customer, under a slightly different name.
+$seed = @"
+import json, sys
+state = {"Livemode": False, "Next": 100, "Idempotency": {}, "Invoices": [], "Calls": [], "Offline": False,
+         "Customers": [
+           {"Id": "cus_seedplumb", "Name": "Smoke Plumbing, LLC", "Email": "office@smokeplumbing.example", "Phone": "", "Created": "2026-01-05T00:00:00Z", "Tag": None},
+           {"Id": "cus_seedbakery", "Name": "Zed Bakery", "Email": "zed@bakery.example", "Phone": "", "Created": "2026-01-06T00:00:00Z", "Tag": None}]}
+open(sys.argv[1], "w").write(json.dumps(state, indent=2))
+"@
+Run-Python $seed 'seed.py' $fake
+if ($LASTEXITCODE -ne 0) { throw "Could not seed the pretend Stripe." }
+
+$psi = New-Object System.Diagnostics.ProcessStartInfo $Exe
+$psi.Arguments = "--page settings:features"
+$psi.UseShellExecute = $false
+$psi.EnvironmentVariables["PROFITDJINN_DATA_DIR"] = $DataDir
+$psi.EnvironmentVariables["PROFITDJINN_OFFSCREEN"] = "1"
+$psi.EnvironmentVariables["PROFITDJINN_STRIPE_FAKE"] = "1"
+$proc = [System.Diagnostics.Process]::Start($psi)
+for ($i = 0; $i -lt 80 -and $proc.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $proc.Refresh() }
+if ($proc.MainWindowHandle -eq 0) { throw "No window." }
+if ($proc.MainWindowTitle -notlike '*test data*') { $proc.Kill(); throw "App ignored PROFITDJINN_DATA_DIR." }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+
+function Find-All([string] $name, $type = $null) {
+  $cond = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), $name
+  if ($type) {
+    $typeCond = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty), $type
+    $cond = New-Object System.Windows.Automation.AndCondition $cond, $typeCond
+  }
+  return $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+}
+function Wait-For([string] $name, [int] $seconds = 10, $type = $null) {
+  for ($i = 0; $i -lt $seconds * 4; $i++) {
+    $found = Find-All $name $type
+    if ($found.Count -gt 0) { return $found[$found.Count - 1] }
+    Start-Sleep -Milliseconds 250
+  }
+  throw "Timed out waiting for '$name'."
+}
+function Wait-Like([string] $pattern, [int] $seconds = 10) {
+  for ($i = 0; $i -lt $seconds * 4; $i++) {
+    foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+      if ($e.Current.Name -like $pattern) { return $e }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  throw "Timed out waiting for text like '$pattern'."
+}
+function Click([string] $name) {
+  $e = Wait-For $name -type ([System.Windows.Automation.ControlType]::Button)
+  $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Start-Sleep -Milliseconds 400
+}
+function Type-Into([string] $name, [string] $text) {
+  $e = Wait-For $name -type ([System.Windows.Automation.ControlType]::Edit)
+  $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+}
+function Toggle([string] $name) {
+  (Wait-For $name -type ([System.Windows.Automation.ControlType]::CheckBox)).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+  Start-Sleep -Milliseconds 300
+}
+function Invoke-Link([string] $name) {
+  $e = Wait-For $name -type ([System.Windows.Automation.ControlType]::Hyperlink)
+  $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Start-Sleep -Milliseconds 400
+}
+function Choose-Radio([string] $name) {
+  $e = Wait-For $name -type ([System.Windows.Automation.ControlType]::RadioButton)
+  $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  Start-Sleep -Milliseconds 300
+}
+$keyField = "Paste a restricted key (rk_...) or secret key (sk_...)"   # Field names the box after its label
+function Step([string] $what, [scriptblock] $do) {
+  Write-Host -NoNewline "  $what ... "
+  & $do
+  Write-Host "ok"
+}
+
+try {
+  Write-Host "Smoke test on $DataDir"
+  Step "turn Expenses and Stripe on" {
+    Wait-For "Track expenses" -type ([System.Windows.Automation.ControlType]::CheckBox) | Out-Null
+    Toggle "Track expenses"
+    Click "Online Payments settings"
+    Toggle "Stripe pay-online links"
+    Click "Save Changes"
+    Wait-Like "Settings saved.*" | Out-Null
+  }
+  Step "a publishable key is refused, a test key is saved" {
+    Click "Online Payments settings"
+    Type-Into $keyField "pk_test_NotASecretKey000000000000"
+    Click "Save Key"
+    Wait-Like "*publishable*" | Out-Null
+    Type-Into $keyField "rk_test_51SmokeTestKeyNotReal0000000000000000"
+    Click "Save Key"
+    Wait-Like "Stripe test key saved and working*" | Out-Null
+    Wait-Like "Key saved on this computer:*test mode*" | Out-Null
+  }
+  Step "invoice for a new customer whose name has a typo" {
+    Click "Invoices"
+    Wait-For "Sync with Stripe" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Click "New Invoice"
+    Wait-For "Save Invoice" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Start-Sleep -Milliseconds 500
+    Type-Into "Customer" "Smoke Plumbng"
+    Click "Add Customer"
+    Wait-For "Company / Name" -type ([System.Windows.Automation.ControlType]::Edit) | Out-Null
+    Click "Add Customer"          # the dialog's button (the last one found)
+    Wait-For "Customer 'Smoke Plumbng' created." | Out-Null
+    Click "Add Line"
+    Type-Into "Description" "Water heater flush"
+    Type-Into "0.00" "120"
+    Click "Save Invoice"
+    $script:number = ((Wait-Like "Invoice * created.").Current.Name -split ' ')[1]
+  }
+  Step "Match Customers to Stripe suggests the existing customer" {
+    Click "Settings"
+    Click "Online Payments settings"
+    Click "Match Customers to Stripe"
+    Wait-For "Smoke Plumbing, LLC" -seconds 15 | Out-Null
+    Wait-For "Likely match" | Out-Null
+    Wait-For "Link" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    if ((Find-All "Zed Bakery").Count -ne 0) { throw "An unrelated Stripe customer was suggested." }
+    Click "Invoices"
+    Invoke-Link $script:number
+  }
+  Step "Send with Stripe offers the existing Stripe customer, not a new one" {
+    Click "Send with Stripe"
+    Wait-For "Use Selected" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Wait-For "Create a new Stripe customer" -type ([System.Windows.Automation.ControlType]::RadioButton) | Out-Null
+    Choose-Radio "Use Stripe customer Smoke Plumbing, LLC office@smokeplumbing.example"
+    if ((Find-All "Use Stripe customer Zed Bakery zed@bakery.example").Count -ne 0) { throw "An unrelated Stripe customer was offered." }
+    Click "Use Selected"
+    Wait-Like "Smoke Plumbng is now linked to Stripe customer*" | Out-Null
+  }
+  Step "the send dialog names who Stripe bills, then sends" {
+    Wait-For "BILLING IN STRIPE" | Out-Null
+    Wait-For "Smoke Plumbing, LLC" | Out-Null
+    Click "Send"
+    Wait-Like "Invoice * sent with Stripe for `$120.00*" | Out-Null
+    Wait-For "Waiting in Stripe" | Out-Null
+    Wait-For "Copy Link" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+  }
+  Step "the PDF preview opens with the pay link on it" {
+    Click "Preview"
+    Wait-For "Save PDF" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Click "Close"
+  }
+  Step "the customer pays online; Sync with Stripe records it" {
+    $pay = @"
+import json, sys
+p = sys.argv[1]; s = json.load(open(p))
+inv = [i for i in s["Invoices"] if i["Status"] == "open"]
+assert len(inv) == 1, inv
+i = inv[0]
+total = sum(l["AmountCents"] for l in i["Lines"])
+i["Payments"].append({"Id": "inpay_smoke1", "Amount": total, "PaidAt": "2026-12-04T15:00:00Z", "PaymentIntent": "pi_smoke1", "Fee": 378})
+i["Status"] = "paid"
+open(p, "w").write(json.dumps(s, indent=2))
+"@
+    Run-Python $pay 'pay.py' $fake
+    if ($LASTEXITCODE -ne 0) { throw "Could not pay in the pretend Stripe." }
+    Click "Invoices"
+    Click "Sync with Stripe"
+    Wait-Like "1 Stripe payment recorded:*Smoke Plumbng*1 Stripe fee recorded as an expense.*" -seconds 15 | Out-Null
+  }
+  Step "a second sync finds nothing new" {
+    Click "Sync with Stripe"
+    Wait-For "Stripe is up to date: no new payments." -seconds 15 | Out-Null
+  }
+  Step "a recurring schedule set to send with Stripe sends its first invoice" {
+    $today = (Get-Date).Date
+    Click "Customers"
+    Invoke-Link "Smoke Plumbng"
+    Click "Recurring Invoice"
+    Wait-For "Save Recurring Invoice" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Start-Sleep -Milliseconds 500
+    Type-Into "First Invoice" $today.ToString('yyyy-MM-dd')
+    Type-Into "On Day" ([string]$today.Day)
+    Type-Into "Description" "Monthly service - {month} {year}"
+    Type-Into "0.00" "60"
+    Toggle "Send each invoice with Stripe automatically"
+    Click "Save Recurring Invoice"
+    Wait-For "Create invoices now?" | Out-Null
+    Click "Create 1 Invoice"
+    Wait-Like "1 recurring invoice sent with Stripe:*" -seconds 15 | Out-Null
+  }
+  Step "Match Customers to Stripe has nobody left to link" {
+    Click "Settings"
+    Click "Online Payments settings"
+    Click "Match Customers to Stripe"
+    Wait-For "Every active customer is linked to Stripe." -seconds 15 | Out-Null
+  }
+}
+catch {
+  Write-Host ""
+  Write-Host "FAILED: $($_.Exception.Message)" -ForegroundColor Red
+  try {
+    $names = foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { $e.Current.Name }
+    $names | Where-Object { $_ } | Select-Object -Unique | Set-Content (Join-Path $DataDir 'failure-names.txt')
+    Write-Host "Visible text: $(Join-Path $DataDir 'failure-names.txt')"
+  } catch { }
+  if (-not $proc.HasExited) { $proc.Kill() }
+  exit 1
+}
+finally {
+  if (-not $proc.HasExited) { $proc.CloseMainWindow() | Out-Null; Start-Sleep -Seconds 2; if (-not $proc.HasExited) { $proc.Kill() } }
+}
+
+Write-Host -NoNewline "  check the database and the pretend Stripe ... "
+$check = @"
+import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+s = json.load(open(sys.argv[2]))
+problems = []
+pays = c.execute("select amount, method from payments").fetchall()
+if pays != [(120.0, "stripe")]: problems.append(f"payments: {pays}")
+paid = c.execute("select paid from invoices order by id").fetchall()
+if paid != [(1,), (0,)]: problems.append(f"invoices paid: {paid}")
+auto = c.execute("select count(*) from stripe_auto_send").fetchone()[0]
+if auto != 1: problems.append(f"auto-send rows: {auto}")
+fee = c.execute("select e.amount, v.name from expenses e join vendors v on v.id = e.vendor_id").fetchall()
+if fee != [(3.78, "Stripe")]: problems.append(f"fee expense: {fee}")
+fee_paid = c.execute("select sum(amount) from expense_payments").fetchone()[0]
+if fee_paid != 3.78: problems.append(f"fee expense paid: {fee_paid}")
+links = sorted(c.execute("select entity, external_id from external_links where local_id is not null").fetchall())
+if [e for e, _ in links] != ["customer", "invoice", "invoice", "payment"]: problems.append(f"links: {links}")
+if ("customer", "cus_seedplumb") not in links: problems.append(f"customer linked to {links}")
+if len(s["Customers"]) != 2: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
+if "create-customer" in s["Calls"]: problems.append("a Stripe customer was created")
+if [i["Status"] for i in s["Invoices"]] != ["paid", "open"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
+if any(k in open(sys.argv[1], "rb").read().decode("latin-1") for k in ["rk_test_51Smoke"]): problems.append("the key is in the database")
+print("; ".join(problems) if problems else "OK")
+sys.exit(1 if problems else 0)
+"@
+Run-Python $check 'check.py' (Join-Path $DataDir 'app.db') $fake
+if ($LASTEXITCODE -ne 0) { Write-Host "FAILED" -ForegroundColor Red; exit 1 }
+Write-Host "Smoke test passed." -ForegroundColor Green

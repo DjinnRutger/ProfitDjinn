@@ -544,6 +544,7 @@ public partial class MainWindow : Window
     private void AfterStart()
     {
         RunRecurringOnce();
+        StartStripeSync();
         RemindBackupIfDue();
         CheckForUpdateOnce();
     }
@@ -589,6 +590,28 @@ public partial class MainWindow : Window
     }
 
     private bool _recurringChecked;
+    private IReadOnlyList<IssuedInvoice> _issuedAtStart = Array.Empty<IssuedInvoice>();
+
+    // ------------------------------------------------------------------ Stripe (2.10)
+
+    private System.Windows.Threading.DispatcherTimer? _stripeTimer;
+
+    /// <summary>
+    /// Once per start, in the background: send the recurring invoices just issued for schedules
+    /// set to send with Stripe, then sync. After that, sync every 15 minutes while the window is
+    /// open (a desktop app cannot receive Stripe's webhooks, so it asks). Quiet unless something
+    /// came in or went wrong.
+    /// </summary>
+    private async void StartStripeSync()
+    {
+        if (_stripeTimer is not null) return;
+        _stripeTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
+        _stripeTimer.Tick += async (_, _) => await Pages.StripeUi.SyncAsync(this, byUser: false);
+        _stripeTimer.Start();
+        if (!Store.Stripe.Enabled) return;
+        await Pages.StripeUi.SendIssuedAsync(this, _issuedAtStart);
+        await Pages.StripeUi.SyncAsync(this, byUser: false);
+    }
 
     /// <summary>
     /// Once per start: create the recurring invoices (2.4) and recurring expenses (2.2) that have
@@ -602,7 +625,9 @@ public partial class MainWindow : Window
         var notices = new List<Notice>();
         try
         {
-            if (RecurringInvoiceService.Summarize(Store.RecurringInvoices.GenerateDue()) is { } invoices) notices.Add(invoices);
+            var run = Store.RecurringInvoices.GenerateDue();
+            if (RecurringInvoiceService.Summarize(run) is { } invoices) notices.Add(invoices);
+            _issuedAtStart = run.Created;
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UserFacingException)
         {

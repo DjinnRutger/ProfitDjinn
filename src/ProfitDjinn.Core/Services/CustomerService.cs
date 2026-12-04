@@ -1,6 +1,7 @@
 using Dapper;
 using ProfitDjinn.Core.Data;
 using ProfitDjinn.Core.Model;
+using ProfitDjinn.Core.StripePay;
 
 namespace ProfitDjinn.Core.Services;
 
@@ -74,6 +75,10 @@ public sealed class CustomerService
     public Notice Delete(long id) => _db.InTransaction((db, tx) =>
     {
         string name = db.ExecuteScalar<string?>("SELECT name FROM customers WHERE id = @id", new { id }, tx) ?? throw NotFound();
+        if (StripeLinks.OpenInvoiceNumbers(db, tx, id) is { Count: > 0 } open)
+            throw new UserFacingException($"{name} has {(open.Count == 1 ? "an invoice" : "invoices")} waiting to be paid in Stripe ({string.Join(", ", open)}). Void {(open.Count == 1 ? "it" : "them")} in Stripe first, then delete the customer.");
+        StripeLinks.ForgetInvoices(db, tx, "customer_id = @id", new { id });
+        StripeLinks.ForgetCustomer(db, tx, id);
         InvoiceService.DeleteLines(db, tx, "invoice_id IN (SELECT id FROM invoices WHERE customer_id = @id)", new { id });
         BankService.UnlinkInvoicePayments(db, tx, "invoice_id IN (SELECT id FROM invoices WHERE customer_id = @id)", new { id });
         db.Execute("DELETE FROM payments WHERE invoice_id IN (SELECT id FROM invoices WHERE customer_id = @id)", new { id }, tx);

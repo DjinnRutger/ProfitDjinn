@@ -1,5 +1,6 @@
 using ProfitDjinn.Core.Data;
 using ProfitDjinn.Core.Services;
+using ProfitDjinn.Core.StripePay;
 
 namespace ProfitDjinn.Core;
 
@@ -31,10 +32,13 @@ public sealed class Store
     public ProfitService Profit { get; }
     public PurchaseOrderService PurchaseOrders { get; }
     public UpdateService Updates { get; }
+    public StripeService Stripe { get; }
 
     /// <param name="today">The clock. Tests pass a fixed date; the app passes the local date.</param>
     /// <param name="appVersion">The running version. Tests pass one to simulate an upgrade.</param>
-    public Store(AppPaths paths, Func<DateOnly>? today = null, string? appVersion = null)
+    /// <param name="stripe">Makes the Stripe connection from a key. Tests and smoke runs pass a
+    /// <see cref="FakeStripeGateway"/>; the default is the real Stripe.</param>
+    public Store(AppPaths paths, Func<DateOnly>? today = null, string? appVersion = null, Func<string, IStripeGateway>? stripe = null)
     {
         DapperSetup.Ensure();
         today ??= () => DateOnly.FromDateTime(DateTime.Now);
@@ -69,5 +73,8 @@ public sealed class Store
         Profit = new ProfitService(Database, today);
         PurchaseOrders = new PurchaseOrderService(Database, Settings, today);
         Updates = new UpdateService(Settings, today, appVersion);
+        // Payments arrive by Sync (at start, on a button, on a timer), never here.
+        Stripe = new StripeService(Database, Settings, Invoices, new StripeKeyStore(paths.StripeKeyPath), today,
+            stripe ?? (key => new StripeGateway(key)));
     }
 }
