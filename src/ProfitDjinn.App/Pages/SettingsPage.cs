@@ -11,6 +11,7 @@ using ProfitDjinn.Core;
 using ProfitDjinn.Core.Data;
 using ProfitDjinn.Core.Model;
 using ProfitDjinn.Core.Services;
+using ProfitDjinn.Core.StripePay;
 
 namespace ProfitDjinn.App.Pages;
 
@@ -32,6 +33,7 @@ public sealed class SettingsPage : AppPage
         "items_per_page", "default_theme", SettingKeys.BackupReminderLast, SettingKeys.DatabaseAppVersion,
         SettingKeys.UpdateLastCheck, SettingKeys.UpdateLatestVersion, SettingKeys.UpdateLatestUrl,
         SettingKeys.LoginLogo, SettingKeys.AppIconImage, SettingKeys.DocumentLogo,
+        SettingKeys.StripeLastSync, SettingKeys.StripeInstallId,
     };
 
     /// <summary>1.x / 2.0 category names that links still use, and the section each now lives in.</summary>
@@ -74,6 +76,7 @@ public sealed class SettingsPage : AppPage
             new("purchaseorders", "Purchase Orders", "cart3", "Purchase order numbers.", PurchaseOrders),
             new("workorders", "Work Orders", "clipboard-check", "Work order numbers and your default labor rate.", WorkOrders),
             new("expenses", "Expenses", "wallet2", "Bills, recurring costs, receipts and the Profit & Loss report.", Expenses),
+            new("payments", "Online Payments", "credit-card", "Let customers pay invoices online by card or bank through your Stripe account.", Payments),
             new("appearance", "Appearance", "palette", "Theme, colour, text size and the names shown in the app.", Appearance),
             new("security", "Security & Lock Screen", "shield-lock", "The optional app password and the lock screen.", Security),
             new("backup", "Backup", "database", "Reminders to keep a copy of your data.", Backup),
@@ -399,6 +402,99 @@ public sealed class SettingsPage : AppPage
             body.Children.Add(Ui.Stack(0, Group("Categories"),
                 Ui.Button("Manage Categories", "Btn.OutlinePrimary", "tags", () => Shell.Navigate(Routes.ExpenseCategories(Shell)), small: true)
                     .Also(b => { b.HorizontalAlignment = HorizontalAlignment.Left; b.Margin = new Thickness(0, 0, 0, 16); })));
+        return body;
+    }
+
+    /// <summary>
+    /// 2.10. Stripe. The switch and the choices save with Save; the key acts at once (it is
+    /// checked with Stripe and stored encrypted for this Windows user, never in the database).
+    /// </summary>
+    private FrameworkElement Payments()
+    {
+        var stripe = Store.Stripe;
+        var body = Ui.Stack(0,
+            SwitchRow(SettingKeys.StripeEnabled, "Stripe pay-online links",
+                "Send an invoice with Stripe: Stripe emails it with a payment link and hosts the payment page. Payments, and Stripe's fees as expenses, come back here when ProfitDjinn syncs (at start, every 15 minutes, or Sync with Stripe on Invoices).",
+                Switch(SettingKeys.StripeEnabled, stripe.SwitchedOn)));
+
+        // ---- the key (acts at once)
+        body.Children.Add(Group("Stripe key"));
+        var status = Ui.Text(KeyStatus(), "Body", 14.4, wrap: true).Margin(0, 0, 0, 8);
+        string KeyStatus() => stripe.Keys.Hint() is { } hint
+            ? $"Key saved on this computer: {hint} ({(StripeKeyStore.Mode(stripe.Keys.Load()!) == "live" ? "live mode, real payments" : "test mode, no real money")})."
+            : "No key saved on this computer.";
+        var keyBox = new PasswordBox { MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 300 };
+        Button save = null!, test = null!;
+        save = Ui.Button("Save Key", "Btn.Primary", "key-fill", async () =>
+        {
+            string pasted = keyBox.Password;
+            save.IsEnabled = false;
+            var notice = await StripeUi.Run(Shell, () => stripe.SaveKey(pasted));
+            save.IsEnabled = true;
+            if (notice is null) return;
+            keyBox.Clear();
+            status.Text = KeyStatus();
+            Shell.ShowNotice(notice);
+        }, small: true);
+        test = Ui.Button("Test Connection", "Btn.OutlinePrimary", "plug", async () =>
+        {
+            test.IsEnabled = false;
+            var check = await StripeUi.Run(Shell, () => stripe.Keys.Load() is { } k ? (object)stripe.TestConnection() : throw new UserFacingException("Save a key first."));
+            test.IsEnabled = true;
+            if (check is StripeCheck c) Shell.ShowNotice(Notice.Success($"Stripe answered: the key works ({(c.Livemode ? "live" : "test")} mode)."));
+        }, small: true);
+        var remove = Ui.Button("Remove Key", "Btn.OutlineDanger", "trash", async () =>
+        {
+            if (!await Shell.Confirm("Remove the Stripe key from this computer? Invoices already sent stay in Stripe; ProfitDjinn stops syncing until a key is saved again.", "Remove Key", danger: true)) return;
+            Shell.ShowNotice(stripe.ClearKey());
+            status.Text = KeyStatus();
+        }, small: true);
+        body.Children.Add(status);
+        body.Children.Add(Ui.Field("Paste a restricted key (rk_...) or secret key (sk_...)", keyBox,
+            hint: "Stripe Dashboard > Developers > API keys. A restricted key is safer; give it Write on Customers, Invoices and Invoice items, and Read on Payment intents, Charges and Balance transactions. " +
+                  "The key is stored encrypted for your Windows account only, and is never in a backup: paste it again on another computer."));
+        body.Children.Add(Ui.Row(8, save, test, remove).Margin(0, 0, 0, 16));
+
+        // ---- choices (save with Save)
+        body.Children.Add(Group("Invoices sent with Stripe"));
+        body.Children.Add(Text(SettingKeys.StripeDaysUntilDue, "Days to pay", "Stripe shows the due date this many days after sending, and marks it overdue after. Leave empty for 30.",
+            placeholder: "30", maxWidth: 120));
+
+        body.Children.Add(Group("Stripe fees"));
+        if (Store.Expenses.Enabled)
+        {
+            var cats = new List<(string, string)> { ("", "Interest & Bank Fees (default)") };
+            cats.AddRange(Store.Categories.Active().Select(c => (c.Id.ToString(CultureInfo.InvariantCulture), c.Name)));
+            body.Children.Add(Choice(SettingKeys.StripeFeeCategoryId, "Expense category for Stripe's fees", cats,
+                Store.Settings.Get(SettingKeys.StripeFeeCategoryId), hint: "Each online payment's fee is recorded as an expense from the vendor \"Stripe\", dated with the payment."));
+        }
+        else
+            body.Children.Add(Ui.Muted("Expenses is off, so Stripe's fees are kept but not recorded yet. Turn on Track expenses under Features and the next sync records them.", 13.6)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 16));
+
+        if (Store.Banking.Enabled)
+        {
+            var accounts = new List<(string, string)> { ("", "None: don't record online payments in Banking") };
+            accounts.AddRange(Store.Banking.Accounts().Select(a => (a.Id.ToString(CultureInfo.InvariantCulture), a.Name)));
+            body.Children.Add(Choice(SettingKeys.StripeDepositAccountId, "Account online payments go to", accounts,
+                Store.Settings.Get(SettingKeys.StripeDepositAccountId), hint: "Usually a payment-processor account named Stripe. Payments land there with their fees beside them; record Stripe's payouts to your bank as transfers."));
+        }
+
+        // ---- sync and customers
+        if (stripe.Enabled)
+        {
+            body.Children.Add(Group("Sync and customers"));
+            body.Children.Add(Ui.Muted(stripe.LastSync is { } last ? $"Last synced {last}." : "Not synced yet.", 13.6).Margin(0, 0, 0, 8));
+            Button sync = null!;
+            sync = Ui.Button("Sync Now", "Btn.OutlinePrimary", "arrow-down-up", async () =>
+            {
+                sync.IsEnabled = false;
+                await StripeUi.SyncAsync(Shell, sayWhenNothing: true);
+                sync.IsEnabled = true;
+            }, small: true);
+            body.Children.Add(Ui.Row(8, sync,
+                Ui.Button("Match Customers to Stripe", "Btn.OutlinePrimary", "people", () => Shell.Navigate(Routes.StripeCustomers(Shell)), small: true)).Margin(0, 0, 0, 16));
+        }
         return body;
     }
 
@@ -764,6 +860,9 @@ public sealed class SettingsPage : AppPage
             bad[SettingKeys.PrimaryColor] = $"\"{color}\" is not a colour. Use a hex value such as #2563eb.";
         if (v.TryGetValue(SettingKeys.BackupReminderDays, out var days) && BackupReminder.Validate(days) is { } p)
             bad[SettingKeys.BackupReminderDays] = p;
+        if (v.TryGetValue(SettingKeys.StripeDaysUntilDue, out var due) && due.Length > 0
+            && !(int.TryParse(due, NumberStyles.None, CultureInfo.InvariantCulture, out int dd) && dd <= 365))
+            bad[SettingKeys.StripeDaysUntilDue] = "Enter a number of days from 0 to 365, or leave it empty for 30.";
         foreach (string key in new[] { SettingKeys.InvoiceNextNumber, SettingKeys.WorkOrderNextNumber })
             if (v.TryGetValue(key, out var n) && (n.Length == 0 || !n.All(char.IsAsciiDigit)))
                 bad[key] = "Enter a whole number, e.g. 1001.";

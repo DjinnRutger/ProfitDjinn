@@ -111,6 +111,7 @@ public sealed class RecurringInvoiceFormPage : AppPage
     private readonly DateBox _start, _end;
     private readonly TextBox _day, _notes, _term1, _term2;
     private readonly CheckBox _active;
+    private readonly CheckBox? _stripe;
     private readonly LineBuilder _lines;
     private readonly TextBlock _summaryTotal = new() { FontWeight = FontWeights.Bold, FontSize = 24 };
     private readonly TextBlock _nextText = Ui.Muted("", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap);
@@ -175,6 +176,18 @@ public sealed class RecurringInvoiceFormPage : AppPage
             (Ui.Star(), F("day_of_month", "On Day", _day, required: true).Also(f => f.Hint = "Shorter months use their last day.")),
             (Ui.Star(), F("end_date", "Ending", _end).Also(f => f.Hint = "Optional."))));
         schedule.Children.Add(_active);
+        // 2.10: only while Stripe is on. The customer must already be linked (checked on save).
+        if (Store.Stripe.Enabled)
+        {
+            _stripe = new CheckBox
+            {
+                Content = "Send each invoice with Stripe automatically",
+                IsChecked = id is { } sid && Store.Stripe.AutoSend(sid),
+                Margin = new Thickness(0, 8, 0, 0),
+                ToolTip = "Each invoice this schedule creates is sent through Stripe with a pay-online link. The customer must be linked to Stripe first.",
+            };
+            schedule.Children.Add(_stripe);
+        }
 
         _lines = new LineBuilder("No line items yet. Click Add Line to get started.", LineDates.Period);
         _lines.Changed += () => _summaryTotal.Text = Ui.MoneyGrouped(_lines.Total);
@@ -282,6 +295,9 @@ public sealed class RecurringInvoiceFormPage : AppPage
         }
         if (!_start.IsBlank && _start.Date is null) bad["start_date"] = "Enter a date like 2026-11-01.";
         if (!_end.IsBlank && _end.Date is null) bad["end_date"] = "Enter a date like 2027-11-01.";
+        bool stripe = _stripe?.IsChecked == true;
+        if (stripe && _customer.SelectedId is { } linkCheck && Store.Stripe.LinkedCustomer(linkCheck) is null)
+            bad["customer"] = "This customer is not linked to Stripe yet. Link them on the customer's page (Online Payment > Link), or untick \"Send with Stripe\".";
         if (bad.Count > 0) { ShowFieldErrors(bad); Shell.ShowError(string.Join(" ", bad.Values.Distinct())); return; }
 
         var draft = new RecurringInvoiceDraft(_customer.SelectedId, ((Freq)_frequency.SelectedItem).Value,
@@ -301,10 +317,15 @@ public sealed class RecurringInvoiceFormPage : AppPage
         }
         Try(() =>
         {
-            Notice notice = _id is { } id ? Store.RecurringInvoices.Update(id, draft) : Store.RecurringInvoices.Create(draft).Notice;
+            Notice notice;
+            long savedId;
+            if (_id is { } id) { notice = Store.RecurringInvoices.Update(id, draft); savedId = id; }
+            else { var created = Store.RecurringInvoices.Create(draft); notice = created.Notice; savedId = created.Id; }
+            if (_stripe is not null) Store.Stripe.SetAutoSend(savedId, stripe);
             var run = Store.RecurringInvoices.GenerateDue();
             if (RecurringInvoiceService.Summarize(run) is { } s) notice = new Notice(notice.Message + " " + s.Message, s.Kind == NoticeKind.Warning ? s.Kind : notice.Kind);
             Shell.Navigate(_fromCustomer is { } cid ? Routes.Customer(Shell, cid) : Routes.RecurringInvoices(Shell), notice);
+            _ = StripeUi.SendIssuedAsync(Shell, run.Created);
         });
     }
 

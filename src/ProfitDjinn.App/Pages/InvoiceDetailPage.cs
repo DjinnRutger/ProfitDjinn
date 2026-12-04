@@ -29,9 +29,10 @@ public sealed class InvoiceDetailPage : AppPage
         lead.Children.Add(Ui.Text($"  ·  {Ui.LongDate(inv.Date)}", "Lead"));
         var actions = new List<UIElement>
         {
-            Ui.Button("Preview", "Btn.OutlineSecondary", "eye", () => Try(() => InvoiceOutput.Preview(inv, Store.Settings.Company, Shell))),
-            Ui.Button("Print", "Btn.OutlineSecondary", "printer", () => Try(() => InvoiceOutput.Print(inv, Store.Settings.Company))),
-            Ui.Button("PDF", "Btn.OutlineSecondary", "file-earmark-pdf", () => Try(() => InvoiceOutput.SavePdf(inv, Store.Settings.Company, Shell))),
+            // 2.10: while the invoice waits in Stripe, its payment link prints under the terms.
+            Ui.Button("Preview", "Btn.OutlineSecondary", "eye", () => Try(() => InvoiceOutput.Preview(inv, Store.Settings.Company, Shell, StripeUi.PayUrl(Shell, inv.Id)))),
+            Ui.Button("Print", "Btn.OutlineSecondary", "printer", () => Try(() => InvoiceOutput.Print(inv, Store.Settings.Company, StripeUi.PayUrl(Shell, inv.Id)))),
+            Ui.Button("PDF", "Btn.OutlineSecondary", "file-earmark-pdf", () => Try(() => InvoiceOutput.SavePdf(inv, Store.Settings.Company, Shell, StripeUi.PayUrl(Shell, inv.Id)))),
             Ui.Button("Edit", "Btn.Primary", "pencil", () => Shell.Navigate(Routes.EditInvoice(Shell, inv.Id))),
         };
         if (inv.BalanceDue > 0) actions.Add(Ui.Button("Record Payment", "Btn.Success", "cash-coin", () => PaymentDialog.Open(Shell, inv)));
@@ -158,6 +159,7 @@ public sealed class InvoiceDetailPage : AppPage
             Row("Created", Ui.Muted(Ui.Date(DateOnly.FromDateTime(created)), 12.8));
 
         var side = Ui.Stack(16, Ui.Card(bill, "Bill To", "person-vcard"), Ui.Card(details, "Details", "info-circle"));
+        if (StripeUi.InvoiceCard(Shell, inv) is { } online) side.Children.Insert(0, online);
 
         var page = new StackPanel();
         page.Children.Add(header);

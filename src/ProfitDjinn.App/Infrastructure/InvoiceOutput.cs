@@ -19,12 +19,13 @@ namespace ProfitDjinn.App.Infrastructure;
 /// </summary>
 public static class InvoiceOutput
 {
-    public static void SavePdf(Invoice invoice, CompanyInfoProvider company, Window owner) =>
-        SavePdf(InvoicePdf.Render(invoice, company()), SafeFileName(invoice.InvoiceNumber) + ".pdf", owner);
+    // 2.10: payUrl is the Stripe payment page while the invoice is open there; printed as "Pay online".
+    public static void SavePdf(Invoice invoice, CompanyInfoProvider company, Window owner, string? payUrl = null) =>
+        SavePdf(InvoicePdf.Render(invoice, company(), payUrl), SafeFileName(invoice.InvoiceNumber) + ".pdf", owner);
 
     /// <summary>2.5. Opens the invoice in the preview window; Save PDF and Print run from there.</summary>
-    public static void Preview(Invoice invoice, CompanyInfoProvider company, Window owner) =>
-        PdfPreviewWindow.Show(owner, InvoicePdf.Render(invoice, company()), $"Invoice {invoice.InvoiceNumber}",
+    public static void Preview(Invoice invoice, CompanyInfoProvider company, Window owner, string? payUrl = null) =>
+        PdfPreviewWindow.Show(owner, InvoicePdf.Render(invoice, company(), payUrl), $"Invoice {invoice.InvoiceNumber}",
             save: (pdf, w) => SavePdf(pdf, SafeFileName(invoice.InvoiceNumber) + ".pdf", w),
             print: (pdf, _) => Print(pdf, $"Invoice {invoice.InvoiceNumber}"));
 
@@ -52,8 +53,8 @@ public static class InvoiceOutput
         return dialog.FileName;
     }
 
-    public static void Print(Invoice invoice, CompanyInfoProvider company) =>
-        Print(InvoicePdf.Render(invoice, company()), $"Invoice {invoice.InvoiceNumber}");
+    public static void Print(Invoice invoice, CompanyInfoProvider company, string? payUrl = null) =>
+        Print(InvoicePdf.Render(invoice, company(), payUrl), $"Invoice {invoice.InvoiceNumber}");
 
     /// <summary>Prints <paramref name="pdf"/> as drawn by PDFium, after the system print dialog.</summary>
     public static void Print(byte[] pdf, string jobName)

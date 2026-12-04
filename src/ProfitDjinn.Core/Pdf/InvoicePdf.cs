@@ -21,7 +21,9 @@ public static class InvoicePdf
     private const double LineH = 5.5, RowPad = 1.5, RowMinH = 7.0, FooterReserve = 30.0, ServiceH = 4.5;
     private static readonly XColor Navy = XColor.FromArgb(28, 52, 88);
 
-    public static byte[] Render(Invoice invoice, CompanyInfo company)
+    /// <param name="payUrl">2.10. Stripe's payment page for this invoice, printed under the terms
+    /// as "Pay online". Null (the default) prints the invoice exactly as before.</param>
+    public static byte[] Render(Invoice invoice, CompanyInfo company, string? payUrl = null)
     {
         var doc = new PdfDocument();
         doc.Info.Title = $"Invoice {invoice.InvoiceNumber}";
@@ -176,6 +178,21 @@ public static class InvoicePdf
             if (y + 10 > PageH - FooterReserve) { w.NewPage(); y = Margin; }
         if (!string.IsNullOrEmpty(invoice.Term1)) { w.Cell(Margin, y, effW, 5, invoice.Term1, 9, color: gray); y += 5; }
         if (!string.IsNullOrEmpty(invoice.Term2)) { w.Cell(Margin, y, effW, 5, invoice.Term2, 9, color: gray); y += 5; }
+
+        // ---- 2.10: pay online (Stripe) ----
+        if (!string.IsNullOrEmpty(payUrl))
+        {
+            var urlLines = w.Wrap(payUrl, effW - 2 * CellMargin, 9, bold: false);
+            if (y + 6 + 5 + urlLines.Count * 5 > PageH - FooterReserve) { w.NewPage(); y = Margin; }
+            y += 6;
+            w.Cell(Margin, y, effW, 5, $"Pay online by card or bank: {PyMath.Dollars(invoice.BalanceDue)} due", 10, bold: true, color: Navy);
+            y += 5;
+            foreach (string line in urlLines)
+            {
+                w.Cell(Margin, y, effW, 5, line, 9, color: Navy);
+                y += 5;
+            }
+        }
 
         // ---- footer, last page only ----
         w.Cell(Margin, PageH - 20, effW, 10, "Thank You for Your Business!", 11, bold: true, align: Align.Center);

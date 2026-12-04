@@ -77,7 +77,12 @@ public partial class App : Application
         Store store;
         try
         {
-            store = new Store(AppPaths.Default());
+            var paths = AppPaths.Default();
+            // Test runs only (2.10): PROFITDJINN_STRIPE_FAKE=1 with PROFITDJINN_DATA_DIR talks to a
+            // pretend Stripe kept in stripe-fake.json in that data folder. Ignored otherwise.
+            store = paths.IsOverride && Environment.GetEnvironmentVariable("PROFITDJINN_STRIPE_FAKE") == "1"
+                ? new Store(paths, stripe: _ => new ProfitDjinn.Core.StripePay.FakeStripeGateway(path: paths.FakeStripePath))
+                : new Store(paths);
         }
         catch (Exception ex)
         {

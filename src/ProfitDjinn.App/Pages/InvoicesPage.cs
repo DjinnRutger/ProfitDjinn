@@ -34,9 +34,24 @@ public sealed class InvoicesPage : AppPage
             lead.Children.Add(Ui.Text("  ·  ", "Lead"));
             lead.Children.Add(Ui.Text($"{unpaidCount} with balance ({Ui.Money(unpaidTotal)})", "Strong", 14).WithResource(TextBlock.ForegroundProperty, "DangerText"));
         }
-        var header = (DockPanel)Ui.PageHeader("Invoices", " ", null,
+        var headerActions = new List<UIElement>
+        {
             Ui.Button("Recurring", "Btn.OutlineSecondary", "arrow-repeat", () => Shell.Navigate(Routes.RecurringInvoices(Shell))),
-            Ui.Button("New Invoice", "Btn.Primary", "plus-lg", () => Shell.Navigate(Routes.NewInvoice(Shell))));
+            Ui.Button("New Invoice", "Btn.Primary", "plus-lg", () => Shell.Navigate(Routes.NewInvoice(Shell))),
+        };
+        // 2.10: payments made online arrive when ProfitDjinn asks Stripe (also at start and every 15 minutes).
+        if (Store.Stripe.Enabled)
+        {
+            Button sync = null!;
+            sync = Ui.Button("Sync with Stripe", "Btn.OutlineSecondary", "arrow-down-up", async () =>
+            {
+                sync.IsEnabled = false;
+                await StripeUi.SyncAsync(Shell, sayWhenNothing: true);
+                sync.IsEnabled = true;
+            });
+            headerActions.Insert(0, sync);
+        }
+        var header = (DockPanel)Ui.PageHeader("Invoices", " ", null, headerActions.ToArray());
         // Swap the plain lead line for the one with the red "with balance" part.
         var left = (StackPanel)header.Children[1];
         left.Children.RemoveAt(1);

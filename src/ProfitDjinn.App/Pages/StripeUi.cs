@@ -1,0 +1,310 @@
+using System.Windows;
+using System.Windows.Controls;
+using ProfitDjinn.App.Infrastructure;
+using ProfitDjinn.App.Shell;
+using ProfitDjinn.Core;
+using ProfitDjinn.Core.Model;
+using ProfitDjinn.Core.Rules;
+using ProfitDjinn.Core.Services;
+using ProfitDjinn.Core.StripePay;
+
+namespace ProfitDjinn.App.Pages;
+
+/// <summary>
+/// 2.10. The Stripe pieces shared by several screens: choosing which Stripe customer a customer
+/// is (never a silent create), sending an invoice, and the cards on the invoice and customer
+/// pages. Every Stripe call runs off the UI thread; a refusal is shown as a red notice.
+/// </summary>
+public static class StripeUi
+{
+    /// <summary>Runs a Stripe call in the background. Null (and the error shown) when it was refused.</summary>
+    public static async Task<T?> Run<T>(MainWindow shell, Func<T> work) where T : class
+    {
+        try
+        {
+            return await Task.Run(work);
+        }
+        catch (UserFacingException ex)
+        {
+            shell.ShowError(ex.Message);
+            return null;
+        }
+    }
+
+    public static string StrengthKind(MatchStrength s) => s switch
+    {
+        MatchStrength.Strong => "success",
+        MatchStrength.Likely => "warning",
+        _ => "secondary",
+    };
+
+    public static string StrengthText(MatchStrength s) => s switch
+    {
+        MatchStrength.Strong => "Strong match",
+        MatchStrength.Likely => "Likely match",
+        _ => "Possible",
+    };
+
+    /// <summary>The Stripe Dashboard page for a customer (test-mode pages live under /test).</summary>
+    public static string DashboardUrl(string stripeCustomerId, bool live) =>
+        $"https://dashboard.stripe.com/{(live ? "" : "test/")}customers/{stripeCustomerId}";
+
+    // ------------------------------------------------------------------ choosing the Stripe customer
+
+    /// <summary>
+    /// Shows the customer's details beside the Stripe customers that may be the same person,
+    /// and links the one the user picks, or creates a new one (asking again when a likely match
+    /// exists). Returns true once the customer is linked.
+    /// </summary>
+    public static async Task<bool> ChooseCustomerAsync(MainWindow shell, long customerId)
+    {
+        var store = shell.Store;
+        var customer = store.Customers.Get(customerId);
+        var candidates = await Run(shell, () => store.Stripe.Candidates(customerId, refresh: true));
+        if (candidates is null) return false;
+
+        string? chosen = null;   // a Stripe customer id, or "" for create new
+        var list = new StackPanel();
+        foreach (var m in candidates)
+        {
+            var s = m.Customer;
+            string details = string.Join("  ·  ", new[] { s.Email, s.Phone, s.Id, $"since {s.Created:MMM yyyy}" }.Where(x => x.Length > 0));
+            var body = Ui.Stack(2,
+                Ui.Row(8, Ui.Text(s.Name.Length > 0 ? s.Name : "(no name)", "Strong", 14.4), Ui.Badge(StrengthText(m.Strength), StrengthKind(m.Strength))),
+                Ui.Muted(details, 12.8).Also(t => t.TextWrapping = TextWrapping.Wrap),
+                Ui.Muted(string.Join(", ", m.Reasons), 12.8).Also(t => t.TextWrapping = TextWrapping.Wrap));
+            if (m.LinkedToLocalId is { } other)
+                body.Children.Add(Ui.Text($"Already linked to {store.Customers.Get(other).Name}", "Muted", 12.8).WithResource(TextBlock.ForegroundProperty, "DangerText"));
+            var radio = new RadioButton { GroupName = "stripe-customer", Content = body, Margin = new Thickness(0, 0, 0, 12), IsEnabled = m.LinkedToLocalId is null };
+            System.Windows.Automation.AutomationProperties.SetName(radio, $"Use Stripe customer {s.Name} {s.Email}".Trim());
+            radio.Checked += (_, _) => chosen = s.Id;
+            list.Children.Add(radio);
+        }
+        var create = new RadioButton
+        {
+            GroupName = "stripe-customer",
+            Content = Ui.Stack(2, Ui.Text("Create a new Stripe customer", "Strong", 14.4),
+                Ui.Muted("From the details on the left. Choose this only if none of the above is this customer.", 12.8).Also(t => t.TextWrapping = TextWrapping.Wrap)),
+        };
+        System.Windows.Automation.AutomationProperties.SetName(create, "Create a new Stripe customer");
+        create.Checked += (_, _) => chosen = "";
+        list.Children.Add(create);
+        // Preselect only a strong, available match; anything weaker the user picks themselves.
+        if (candidates.FirstOrDefault() is { Strength: MatchStrength.Strong, LinkedToLocalId: null })
+            ((RadioButton)list.Children[0]).IsChecked = true;
+
+        string ours = string.Join("\n", new[] { customer.Email, customer.Phone, customer.Address,
+            string.Join(", ", new[] { customer.City, customer.State, customer.ZipCode }.Where(x => !string.IsNullOrEmpty(x))) }
+            .Where(x => !string.IsNullOrEmpty(x)));
+        var left = Ui.Stack(6,
+            Ui.Text("IN PROFITDJINN", "TableHeaderText", 12),
+            Ui.Text(customer.Name, "Strong", 15),
+            Ui.Muted(ours.Length > 0 ? ours : "No email, phone or address.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+        var right = Ui.Stack(6,
+            Ui.Text(candidates.Count > 0 ? "IN STRIPE: MAY BE THE SAME" : "IN STRIPE: NOTHING SIMILAR FOUND", "TableHeaderText", 12),
+            new ScrollViewer { Content = list, MaxHeight = 360, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var body2 = Ui.Stack(12,
+            Ui.Muted("Pick the Stripe customer who should receive this customer's invoices. Linking changes nothing in Stripe except a ProfitDjinn label on the customer.", 13.6)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap),
+            Ui.Columns(24, (Ui.Star(2), left), (Ui.Star(3), right)));
+
+        TextBlock? error = null;
+        bool ok = await shell.OpenDialog("Link to Stripe Customer", "link-45deg", body2, "Use Selected", () =>
+        {
+            if (chosen is not null) return true;
+            if (error is null)
+            {
+                error = Ui.Text("Choose a Stripe customer, or Create a new Stripe customer.", "Body", 13.6).WithResource(TextBlock.ForegroundProperty, "DangerText");
+                body2.Children.Add(error);
+            }
+            return false;
+        }, primaryGlyph: "link-45deg", maxWidth: 820);
+        if (!ok || chosen is null) return false;
+
+        Notice? done;
+        if (chosen.Length == 0)
+        {
+            var close = candidates.FirstOrDefault(c => c.Strength >= MatchStrength.Likely);
+            bool despite = false;
+            if (close is not null)
+            {
+                string who = close.Customer.Email.Length > 0 ? $"{close.Customer.Name} ({close.Customer.Email})" : close.Customer.Name;
+                if (!await shell.Confirm($"Stripe already has {who}, which looks like the same customer ({string.Join(", ", close.Reasons).ToLowerInvariant()}). Create a separate new Stripe customer anyway?",
+                        "Create New Anyway", danger: true, title: "Possible duplicate")) return false;
+                despite = true;
+            }
+            done = await Run(shell, () => store.Stripe.CreateCustomer(customerId, despite));
+        }
+        else
+        {
+            string id = chosen;
+            done = await Run(shell, () => store.Stripe.LinkCustomer(customerId, id));
+        }
+        if (done is null) return false;
+        shell.ShowNotice(done);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ sending
+
+    /// <summary>Links the customer first if needed, shows exactly who Stripe will bill, then sends.</summary>
+    public static async Task SendAsync(MainWindow shell, long invoiceId)
+    {
+        var store = shell.Store;
+        var inv = store.Invoices.Get(invoiceId);
+        if (store.Stripe.LinkedCustomer(inv.CustomerId) is null && !await ChooseCustomerAsync(shell, inv.CustomerId)) return;
+        var link = store.Stripe.LinkedCustomer(inv.CustomerId);
+        if (link is null) return;
+
+        string to = link.Data.Email.Length > 0
+            ? $"Stripe will email the invoice and a payment link to {link.Data.Email}."
+            : "This Stripe customer has no email, so Stripe will not send it: copy the payment link from the invoice and send it yourself.";
+        var body = Ui.Stack(10,
+            Ui.Text($"Send invoice {inv.InvoiceNumber} with Stripe for {Ui.Money(inv.BalanceDue)}?", "Body", 15, wrap: true),
+            Ui.Card(Ui.Stack(2,
+                Ui.Text("BILLING IN STRIPE", "TableHeaderText", 12),
+                Ui.Text(link.Data.Name.Length > 0 ? link.Data.Name : "(no name)", "Strong", 14.4),
+                Ui.Muted(string.Join("  ·  ", new[] { link.Data.Email, link.StripeId }.Where(x => x.Length > 0)), 12.8))),
+            Ui.Muted(to, 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap),
+            Ui.Muted("Once sent, its lines can't be changed until you void it in Stripe. Payments made online come in with Sync with Stripe.", 13.6)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap));
+        if (!await shell.OpenDialog("Send with Stripe", "send", body, "Send", () => true, primaryGlyph: "send", maxWidth: 520)) return;
+
+        var notice = await Run(shell, () => store.Stripe.SendInvoice(invoiceId));
+        if (notice is not null) shell.Reload(notice);
+    }
+
+    public static async Task VoidAsync(MainWindow shell, long invoiceId)
+    {
+        var inv = shell.Store.Invoices.Get(invoiceId);
+        if (!await shell.Confirm($"Void invoice {inv.InvoiceNumber} in Stripe? The customer will no longer be able to pay it online. Nothing changes in ProfitDjinn, and you can send it again afterwards.",
+                "Void in Stripe", danger: true, title: "Void in Stripe")) return;
+        var notice = await Run(shell, () => shell.Store.Stripe.VoidInvoice(invoiceId));
+        if (notice is not null) shell.Reload(notice);
+    }
+
+    // ------------------------------------------------------------------ sync
+
+    /// <summary>Runs a sync in the background and shows what it did. Quiet when nothing happened, unless asked.</summary>
+    public static async Task SyncAsync(MainWindow shell, bool sayWhenNothing)
+    {
+        if (!shell.Store.Stripe.Enabled) return;
+        var result = await Run(shell, () => shell.Store.Stripe.Sync());
+        if (result is null) return;
+        var notice = result.Summary();
+        if (notice is null)
+        {
+            if (sayWhenNothing) shell.ShowNotice(Notice.Info("Stripe is up to date: no new payments."));
+            return;
+        }
+        if (result.Payments.Count > 0 || result.FeesRecorded > 0 || result.MarkedPaidInStripe > 0) shell.Reload(notice);
+        else shell.ShowNotice(notice);
+    }
+
+    /// <summary>After a recurring run: sends the new invoices of schedules set to send with Stripe.</summary>
+    public static async Task SendIssuedAsync(MainWindow shell, IReadOnlyList<IssuedInvoice> issued)
+    {
+        if (issued.Count == 0 || !shell.Store.Stripe.Enabled) return;
+        var notice = await Run(shell, () => shell.Store.Stripe.SendIssued(issued) ?? Notice.Info(""));
+        if (notice is { Message.Length: > 0 }) shell.ShowNotice(notice);
+    }
+
+    // ------------------------------------------------------------------ cards
+
+    /// <summary>The invoice page's Online Payment card. Null while Stripe is off.</summary>
+    public static FrameworkElement? InvoiceCard(MainWindow shell, Invoice inv)
+    {
+        var store = shell.Store;
+        if (!store.Stripe.Enabled) return null;
+        var link = store.Stripe.InvoiceLink(inv.Id);
+        var body = new StackPanel();
+        object? badge = null;
+        bool canSend = !inv.Paid && inv.BalanceDue >= 0.50;
+
+        if (link is { IsOpen: true })
+        {
+            badge = Ui.Badge("Waiting in Stripe", "info");
+            body.Children.Add(Ui.Muted($"Stripe invoice {link.Data.Number ?? link.StripeId} for {Ui.Money(link.Data.AmountCents / 100.0)}" +
+                (link.Data.Emailed ? ", emailed by Stripe." : ", not emailed: send the link yourself."), 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+            if (link.Data.Url is { } url)
+            {
+                body.Children.Add(Ui.Text(url, "Body", 12).Also(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.ToolTip = url; t.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont"); }).Margin(0, 8, 0, 8));
+                body.Children.Add(Ui.Row(8,
+                    Ui.Button("Copy Link", "Btn.OutlinePrimary", "clipboard", () => { Clipboard.SetText(url); shell.ShowNotice(Notice.Info("Payment link copied.")); }, small: true),
+                    Ui.Button("Open", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(url), small: true)));
+            }
+            body.Children.Add(Ui.Button("Void in Stripe", "Btn.OutlineDanger", "x-octagon", () => _ = VoidAsync(shell, inv.Id), small: true)
+                .Also(b => b.HorizontalAlignment = HorizontalAlignment.Left).Margin(0, 12, 0, 0));
+        }
+        else if (link is { Data.Status: "paid" })
+        {
+            badge = Ui.Badge(link.Data.PaidOutOfBand ? "Marked paid in Stripe" : "Paid in Stripe", "success");
+            body.Children.Add(Ui.Muted(link.Data.PaidOutOfBand
+                ? "Paid here, so ProfitDjinn told Stripe to stop asking for it."
+                : $"Paid online. Stripe invoice {link.Data.Number ?? link.StripeId}.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+        }
+        else
+        {
+            if (link is not null)
+            {
+                badge = Ui.Badge(link.Data.Status == "void" ? "Voided in Stripe" : link.Data.Status, "secondary");
+                body.Children.Add(Ui.Muted("The Stripe copy was voided. You can send it again for the current balance.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 10));
+            }
+            if (canSend)
+            {
+                if (link is null)
+                    body.Children.Add(Ui.Muted("Let the customer pay by card or bank online. Stripe hosts the payment page; payments come back here when you sync.", 13.6)
+                        .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 10));
+                body.Children.Add(Ui.Button(link is null ? "Send with Stripe" : "Send Again", "Btn.Primary", "send", () => _ = SendAsync(shell, inv.Id), small: true)
+                    .Also(b => b.HorizontalAlignment = HorizontalAlignment.Left));
+            }
+            else if (link is null)
+                body.Children.Add(Ui.Muted(inv.Paid ? "Paid; nothing to collect online." : "Less than $0.50 is due, which Stripe can't collect.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+        }
+        return Ui.Card(body, "Online Payment", "credit-card", headerRight: badge);
+    }
+
+    /// <summary>The payment page to print on the invoice: the stored link while it is open in Stripe.</summary>
+    public static string? PayUrl(MainWindow shell, long invoiceId) =>
+        shell.Store.Stripe.Enabled && shell.Store.Stripe.InvoiceLink(invoiceId) is { IsOpen: true } l ? l.Data.Url : null;
+
+    /// <summary>The customer page's Stripe card. Null while Stripe is off.</summary>
+    public static FrameworkElement? CustomerCard(MainWindow shell, Customer c)
+    {
+        var store = shell.Store;
+        if (!store.Stripe.Enabled) return null;
+        var link = store.Stripe.LinkedCustomer(c.Id);
+        var body = new StackPanel();
+        if (link is null)
+        {
+            body.Children.Add(Ui.Muted("Not linked yet. Link this customer to the Stripe customer who should get their invoices; you'll see any Stripe customers that look like them first.", 13.6)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 10));
+            body.Children.Add(Ui.Button("Link to Stripe Customer", "Btn.OutlinePrimary", "link-45deg", async () =>
+            {
+                if (await ChooseCustomerAsync(shell, c.Id)) shell.Reload();
+            }, small: true).Also(b => b.HorizontalAlignment = HorizontalAlignment.Stretch));
+            return Ui.Card(body, "Stripe", "credit-card");
+        }
+
+        body.Children.Add(Ui.Text(link.Data.Name.Length > 0 ? link.Data.Name : "(no name)", "Strong", 14.4));
+        if (link.Data.Email.Length > 0) body.Children.Add(Ui.Muted(link.Data.Email, 13.6));
+        body.Children.Add(Ui.Muted(link.StripeId, 12.8).WithResource(TextBlock.FontFamilyProperty, "MonoFont"));
+        var differs = new List<string>();
+        if (!string.Equals((c.Email ?? "").Trim(), link.Data.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+            differs.Add(link.Data.Email.Length > 0 ? $"Stripe's email is {link.Data.Email}" : "Stripe has no email for them");
+        if (!string.Equals(CustomerMatch.NormalizeName(c.Name), CustomerMatch.NormalizeName(link.Data.Name), StringComparison.Ordinal))
+            differs.Add($"Stripe's name is {link.Data.Name}");
+        if (differs.Count > 0)
+            body.Children.Add(Ui.Text(string.Join("; ", differs) + ". Stripe bills what Stripe has; change it in the Stripe Dashboard if needed.", "Muted", 12.8)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap).WithResource(TextBlock.ForegroundProperty, "Warning").Margin(0, 8, 0, 0));
+        body.Children.Add(Ui.Row(8,
+            Ui.Button("Open in Stripe", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(DashboardUrl(link.StripeId, link.Data.Livemode)), small: true),
+            Ui.Button("Unlink", "Btn.OutlineDanger", "x-lg", async () =>
+            {
+                if (!await shell.Confirm($"Unlink {c.Name} from Stripe customer {link.Data.Name}? Nothing changes in Stripe.", "Unlink", danger: true)) return;
+                try { shell.Reload(store.Stripe.UnlinkCustomer(c.Id)); }
+                catch (UserFacingException ex) { shell.ShowError(ex.Message); }
+            }, small: true)).Margin(0, 12, 0, 0));
+        return Ui.Card(body, "Stripe", "credit-card", headerRight: Ui.Badge("Linked", "success"));
+    }
+}
