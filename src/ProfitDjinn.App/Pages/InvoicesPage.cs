@@ -46,7 +46,7 @@ public sealed class InvoicesPage : AppPage
             sync = Ui.Button("Sync with Stripe", "Btn.OutlineSecondary", "arrow-down-up", async () =>
             {
                 sync.IsEnabled = false;
-                await StripeUi.SyncAsync(Shell, sayWhenNothing: true);
+                await StripeUi.SyncAsync(Shell, byUser: true, reloadPage: true);
                 sync.IsEnabled = true;
             });
             headerActions.Insert(0, sync);

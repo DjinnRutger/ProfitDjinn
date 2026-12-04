@@ -2,6 +2,7 @@ using Dapper;
 using ProfitDjinn.Core;
 using ProfitDjinn.Core.Data;
 using ProfitDjinn.Core.Model;
+using ProfitDjinn.Core.Pdf;
 using ProfitDjinn.Core.Rules;
 using ProfitDjinn.Core.Services;
 using ProfitDjinn.Core.StripePay;
@@ -492,5 +493,35 @@ public class StripeTests
         e.S.Stripe.UnlinkCustomer(linked);
         Assert.False(e.S.Stripe.AutoSend(r));
         Assert.Equal(0, Count(e.S, "SELECT COUNT(*) FROM stripe_auto_send"));
+    }
+
+    /// <summary>Stripe's hosted invoice links run to ~150 characters with no spaces: they must wrap,
+    /// and the Pay online block must move to a new page rather than run into the footer.</summary>
+    [Fact]
+    public void The_PDF_prints_a_long_pay_link_and_breaks_the_page_for_it()
+    {
+        var s = Fixture.FreshStore(Today);
+        long c = Customer(s);
+        string url = "https://invoice.stripe.com/i/acct_1AbCdEfGhIjKlMnO/test_YWNjdF8xQWJDZEVmR2hJaktsTW5PLF9QcXJTdFV2V3hZejAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3?s=ap";
+        Assert.True(url.Length > 150);
+
+        static int Pages(byte[] pdf)
+        {
+            Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
+            using var doc = PdfSharp.Pdf.IO.PdfReader.Open(new MemoryStream(pdf), PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+            return doc.PageCount;
+        }
+
+        bool sawBreak = false;
+        for (int n = 1; n <= 40; n++)
+        {
+            long id = Invoice(s, c, Enumerable.Range(1, n).Select(i => new InvoiceLineDraft($"Visit {i}", 1, 10)).ToArray());
+            var inv = s.Invoices.Get(id);
+            int without = Pages(InvoicePdf.Render(inv, s.Settings.Company()));
+            int with = Pages(InvoicePdf.Render(inv, s.Settings.Company(), url));
+            Assert.InRange(with, without, without + 1);
+            if (with > without) sawBreak = true;
+        }
+        Assert.True(sawBreak, "No invoice length pushed the Pay online block onto a new page.");
     }
 }

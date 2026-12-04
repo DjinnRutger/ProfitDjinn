@@ -84,7 +84,8 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
     shows who Stripe bills and any difference in name or email.
   - **Key:** a restricted key (Stripe Dashboard > Developers > API keys) is safer than the
     secret key. Give it **Write** on Customers, Invoices and Invoice items, and **Read** on
-    Payment intents, Charges and Balance transactions. A test key (`rk_test_...`) works with
+    Payment intents, Charges and Balance transactions (taken from Stripe's API reference; not yet
+    confirmed against a real account in this beta). A test key (`rk_test_...`) works with
     Stripe's test mode and moves no real money.
   - Once sent, the Stripe invoice cannot change, so ProfitDjinn refuses to change its lines or
     customer, delete it, or take a partial payment or credit on it until you **Void in Stripe**

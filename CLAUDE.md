@@ -370,13 +370,18 @@ not `Stripe`, which clashes with Stripe.net; the gateway aliases the SDK as `SN`
 - **Key**: DPAPI (current user, with entropy) in `stripe.key` next to the database, never in the
   database or a backup. `pk_` keys are refused.
 - `PaymentMethods.Stripe` is not in `PaymentMethods.All`: nobody records a Stripe payment by hand
-  (`RecordPayment` refuses it). 1.x shows the method as text.
+  (`RecordPayment` refuses it). 1.x shows it as "Stripe": `Payment.method_label` falls back to
+  `method.title()` for a value not in its label list.
 - **Tests and smoke never reach Stripe.** `FakeStripeGateway` (in memory, or a JSON file).
   `PROFITDJINN_STRIPE_FAKE=1` with `PROFITDJINN_DATA_DIR` makes the app use
   `<data>\stripe-fake.json`. `tools/Smoke/Smoke-Stripe.ps1` seeds it, links a typo'd customer to
   the existing Stripe one, sends, pays in the file, syncs, and checks the database.
-- Not verified against real Stripe yet: no test key has been used. Do that (test mode) before
-  the first release a real user runs.
+- **Not verified against real Stripe yet**: `StripeGateway` has never run, and the restricted-key
+  permission list is from the API reference. `StripeLiveTests` does it in test mode: set
+  `PROFITDJINN_STRIPE_TEST_KEY` to a test key and run `dotnet test --filter StripeLiveTests`
+  (skipped without it). Do that before the first release a real user runs.
+- Background syncs (start-up, timer) only show a notice, never `Reload`: a reload rebuilds the
+  page and loses a half-typed form. The same background problem is shown once, not every tick.
 
 ## 1.x reference (Flask, in legacy/)
 

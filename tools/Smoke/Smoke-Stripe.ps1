@@ -97,6 +97,11 @@ function Toggle([string] $name) {
   (Wait-For $name -type ([System.Windows.Automation.ControlType]::CheckBox)).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
   Start-Sleep -Milliseconds 300
 }
+function Invoke-Link([string] $name) {
+  $e = Wait-For $name -type ([System.Windows.Automation.ControlType]::Hyperlink)
+  $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Start-Sleep -Milliseconds 400
+}
 function Choose-Radio([string] $name) {
   $e = Wait-For $name -type ([System.Windows.Automation.ControlType]::RadioButton)
   $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -144,7 +149,18 @@ try {
     Type-Into "Description" "Water heater flush"
     Type-Into "0.00" "120"
     Click "Save Invoice"
-    Wait-Like "Invoice * created." | Out-Null
+    $script:number = ((Wait-Like "Invoice * created.").Current.Name -split ' ')[1]
+  }
+  Step "Match Customers to Stripe suggests the existing customer" {
+    Click "Settings"
+    Click "Online Payments settings"
+    Click "Match Customers to Stripe"
+    Wait-For "Smoke Plumbing, LLC" -seconds 15 | Out-Null
+    Wait-For "Likely match" | Out-Null
+    Wait-For "Link" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    if ((Find-All "Zed Bakery").Count -ne 0) { throw "An unrelated Stripe customer was suggested." }
+    Click "Invoices"
+    Invoke-Link $script:number
   }
   Step "Send with Stripe offers the existing Stripe customer, not a new one" {
     Click "Send with Stripe"
@@ -162,6 +178,11 @@ try {
     Wait-Like "Invoice * sent with Stripe for `$120.00*" | Out-Null
     Wait-For "Waiting in Stripe" | Out-Null
     Wait-For "Copy Link" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+  }
+  Step "the PDF preview opens with the pay link on it" {
+    Click "Preview"
+    Wait-For "Save PDF" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Click "Close"
   }
   Step "the customer pays online; Sync with Stripe records it" {
     $pay = @"
@@ -184,6 +205,23 @@ open(p, "w").write(json.dumps(s, indent=2))
   Step "a second sync finds nothing new" {
     Click "Sync with Stripe"
     Wait-For "Stripe is up to date: no new payments." -seconds 15 | Out-Null
+  }
+  Step "a recurring schedule set to send with Stripe sends its first invoice" {
+    $today = (Get-Date).Date
+    Click "Customers"
+    Invoke-Link "Smoke Plumbng"
+    Click "Recurring Invoice"
+    Wait-For "Save Recurring Invoice" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Start-Sleep -Milliseconds 500
+    Type-Into "First Invoice" $today.ToString('yyyy-MM-dd')
+    Type-Into "On Day" ([string]$today.Day)
+    Type-Into "Description" "Monthly service - {month} {year}"
+    Type-Into "0.00" "60"
+    Toggle "Send each invoice with Stripe automatically"
+    Click "Save Recurring Invoice"
+    Wait-For "Create invoices now?" | Out-Null
+    Click "Create 1 Invoice"
+    Wait-Like "1 recurring invoice sent with Stripe:*" -seconds 15 | Out-Null
   }
   Step "Match Customers to Stripe has nobody left to link" {
     Click "Settings"
@@ -215,18 +253,20 @@ s = json.load(open(sys.argv[2]))
 problems = []
 pays = c.execute("select amount, method from payments").fetchall()
 if pays != [(120.0, "stripe")]: problems.append(f"payments: {pays}")
-paid = c.execute("select paid from invoices").fetchall()
-if paid != [(1,)]: problems.append(f"invoice paid: {paid}")
+paid = c.execute("select paid from invoices order by id").fetchall()
+if paid != [(1,), (0,)]: problems.append(f"invoices paid: {paid}")
+auto = c.execute("select count(*) from stripe_auto_send").fetchone()[0]
+if auto != 1: problems.append(f"auto-send rows: {auto}")
 fee = c.execute("select e.amount, v.name from expenses e join vendors v on v.id = e.vendor_id").fetchall()
 if fee != [(3.78, "Stripe")]: problems.append(f"fee expense: {fee}")
 fee_paid = c.execute("select sum(amount) from expense_payments").fetchone()[0]
 if fee_paid != 3.78: problems.append(f"fee expense paid: {fee_paid}")
 links = sorted(c.execute("select entity, external_id from external_links where local_id is not null").fetchall())
-if [e for e, _ in links] != ["customer", "invoice", "payment"]: problems.append(f"links: {links}")
+if [e for e, _ in links] != ["customer", "invoice", "invoice", "payment"]: problems.append(f"links: {links}")
 if ("customer", "cus_seedplumb") not in links: problems.append(f"customer linked to {links}")
 if len(s["Customers"]) != 2: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
 if "create-customer" in s["Calls"]: problems.append("a Stripe customer was created")
-if [i["Status"] for i in s["Invoices"]] != ["paid"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
+if [i["Status"] for i in s["Invoices"]] != ["paid", "open"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
 if any(k in open(sys.argv[1], "rb").read().decode("latin-1") for k in ["rk_test_51Smoke"]): problems.append("the key is in the database")
 print("; ".join(problems) if problems else "OK")
 sys.exit(1 if problems else 0)

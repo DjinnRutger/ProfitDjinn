@@ -1,0 +1,81 @@
+using Dapper;
+using ProfitDjinn.Core;
+using ProfitDjinn.Core.Data;
+using ProfitDjinn.Core.Model;
+using ProfitDjinn.Core.Rules;
+using ProfitDjinn.Core.Services;
+using ProfitDjinn.Core.StripePay;
+using SN = global::Stripe;
+
+namespace ProfitDjinn.Tests;
+
+/// <summary>Runs only when PROFITDJINN_STRIPE_TEST_KEY holds a Stripe test-mode key; skipped otherwise.</summary>
+public sealed class StripeLiveFactAttribute : FactAttribute
+{
+    public const string Variable = "PROFITDJINN_STRIPE_TEST_KEY";
+
+    public StripeLiveFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Variable)))
+            Skip = $"Set {Variable} to a Stripe TEST key (sk_test_... or rk_test_...) to run against Stripe's test mode.";
+    }
+}
+
+/// <summary>
+/// 2.10. The real gateway against Stripe's test mode: the only tests that reach Stripe. Each run
+/// creates one test customer and one test invoice in that account (test mode, no real money) and
+/// pays it with Stripe's test card. Never a live key: the test refuses one.
+/// </summary>
+public class StripeLiveTests
+{
+    [StripeLiveFact]
+    public void Send_pay_with_the_test_card_and_sync_records_the_payment_and_fee()
+    {
+        string key = Environment.GetEnvironmentVariable(StripeLiveFactAttribute.Variable)!.Trim();
+        Assert.True(StripeKeyStore.Mode(key) == "test", "PROFITDJINN_STRIPE_TEST_KEY must be a test-mode key.");
+
+        var s = new Store(Fixture.TempPaths());   // the real StripeGateway
+        s.Settings.Set(SettingKeys.ExpensesEnabled, "true");
+        s.Settings.Set(SettingKeys.StripeEnabled, "true");
+        s.Stripe.SaveKey(key);
+        Assert.True(s.Stripe.Enabled);
+
+        string run = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+        long customer = s.Customers.Create(new CustomerDraft($"ProfitDjinn live test {run}", "", "", "", "", "", "", "", "", true)).Id;
+        s.Stripe.CreateCustomer(customer, despiteSimilar: true);
+        long invoice = s.Invoices.Create(new InvoiceDraft(customer, s.Invoices.NextNumber(), DateOnly.FromDateTime(DateTime.Today), "", "", "", false,
+            new[] { new InvoiceLineDraft("Live test, 1.5 hours at $40", 1.5, 60), new InvoiceLineDraft("Parts", 1, 12.34) })).Id;
+
+        s.Stripe.SendInvoice(invoice);
+        var link = s.Stripe.InvoiceLink(invoice)!;
+        Assert.True(link.IsOpen);
+        Assert.Equal(7234, link.Data.AmountCents);   // 60.00 + 12.34
+        Assert.StartsWith("https://invoice.stripe.com/", link.Data.Url);
+
+        new SN.StripeClient(key).V1.Invoices.Pay(link.StripeId, new SN.InvoicePayOptions { PaymentMethod = "pm_card_visa" });
+
+        // The fee can take a moment to settle; later syncs pick it up.
+        StripeSyncResult first = s.Stripe.Sync();
+        Assert.Empty(first.Problems);
+        Assert.Single(first.Payments);
+        int fees = first.FeesRecorded;
+        for (int i = 0; i < 6 && fees == 0; i++)
+        {
+            Thread.Sleep(5000);
+            fees += s.Stripe.Sync().FeesRecorded;
+        }
+
+        var inv = s.Invoices.Get(invoice);
+        Assert.True(inv.Paid);
+        Assert.Equal(72.34, inv.Payments.Single().Amount);
+        Assert.Equal("stripe", inv.Payments.Single().Method);
+        Assert.Equal(1, fees);
+        double fee = s.Database.Run(db => db.ExecuteScalar<double>("SELECT amount FROM expenses"));
+        Assert.InRange(fee, 0.01, 5.00);
+
+        // Nothing new the second time.
+        var again = s.Stripe.Sync();
+        Assert.Empty(again.Payments);
+        Assert.Equal(0, again.FeesRecorded);
+    }
+}

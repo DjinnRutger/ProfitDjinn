@@ -186,18 +186,47 @@ public static class StripeUi
     // ------------------------------------------------------------------ sync
 
     /// <summary>Runs a sync in the background and shows what it did. Quiet when nothing happened, unless asked.</summary>
-    public static async Task SyncAsync(MainWindow shell, bool sayWhenNothing)
+    /// <summary>The last problem a background sync showed, so an offline laptop is told once, not every 15 minutes.</summary>
+    private static string? _lastBackgroundProblem;
+
+    /// <summary>
+    /// Syncs with Stripe. <paramref name="byUser"/>: a button was pressed, so say "up to date" and
+    /// show every problem; otherwise (start-up, the 15-minute timer) stay quiet unless money came in,
+    /// and show the same problem only once. <paramref name="reloadPage"/> rebuilds the current page
+    /// to show new payments: only the Invoices list asks for it, because a background reload would
+    /// throw away whatever is being typed on a form.
+    /// </summary>
+    public static async Task SyncAsync(MainWindow shell, bool byUser, bool reloadPage = false)
     {
         if (!shell.Store.Stripe.Enabled) return;
-        var result = await Run(shell, () => shell.Store.Stripe.Sync());
-        if (result is null) return;
-        var notice = result.Summary();
-        if (notice is null)
+        StripeSyncResult result;
+        try
         {
-            if (sayWhenNothing) shell.ShowNotice(Notice.Info("Stripe is up to date: no new payments."));
+            result = await Task.Run(() => shell.Store.Stripe.Sync());
+        }
+        catch (UserFacingException ex)
+        {
+            if (byUser) shell.ShowError(ex.Message);
+            else if (ex.Message != _lastBackgroundProblem) shell.ShowNotice(Notice.Warning("Stripe sync: " + ex.Message));
+            _lastBackgroundProblem = ex.Message;
             return;
         }
-        if (result.Payments.Count > 0 || result.FeesRecorded > 0 || result.MarkedPaidInStripe > 0) shell.Reload(notice);
+        var notice = result.Summary();
+        bool moneyIn = result.Payments.Count > 0 || result.FeesRecorded > 0 || result.MarkedPaidInStripe > 0;
+        if (!byUser && !moneyIn)
+        {
+            // Only problems are left to say; repeat them only when they change.
+            if (notice is not null && notice.Message != _lastBackgroundProblem) shell.ShowNotice(notice);
+            _lastBackgroundProblem = notice?.Message;
+            return;
+        }
+        _lastBackgroundProblem = null;
+        if (notice is null)
+        {
+            shell.ShowNotice(Notice.Info("Stripe is up to date: no new payments."));
+            return;
+        }
+        if (moneyIn && reloadPage) shell.Reload(notice);
         else shell.ShowNotice(notice);
     }
 

@@ -489,7 +489,7 @@ public sealed class SettingsPage : AppPage
             sync = Ui.Button("Sync Now", "Btn.OutlinePrimary", "arrow-down-up", async () =>
             {
                 sync.IsEnabled = false;
-                await StripeUi.SyncAsync(Shell, sayWhenNothing: true);
+                await StripeUi.SyncAsync(Shell, byUser: true);
                 sync.IsEnabled = true;
             }, small: true);
             body.Children.Add(Ui.Row(8, sync,

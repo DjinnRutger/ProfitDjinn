@@ -606,11 +606,11 @@ public partial class MainWindow : Window
     {
         if (_stripeTimer is not null) return;
         _stripeTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
-        _stripeTimer.Tick += async (_, _) => await Pages.StripeUi.SyncAsync(this, sayWhenNothing: false);
+        _stripeTimer.Tick += async (_, _) => await Pages.StripeUi.SyncAsync(this, byUser: false);
         _stripeTimer.Start();
         if (!Store.Stripe.Enabled) return;
         await Pages.StripeUi.SendIssuedAsync(this, _issuedAtStart);
-        await Pages.StripeUi.SyncAsync(this, sayWhenNothing: false);
+        await Pages.StripeUi.SyncAsync(this, byUser: false);
     }
 
     /// <summary>
