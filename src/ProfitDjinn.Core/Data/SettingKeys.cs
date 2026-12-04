@@ -77,6 +77,17 @@ public static class SettingKeys
     public const string CompanyServices = "company_services";
     public const string DocumentLogo = "document_logo";
 
+    /// <summary>2.10. Stripe pay-online links (off by default). The secret key is never a setting:
+    /// it is DPAPI-encrypted in AppPaths.StripeKeyPath, outside the database and its backups.
+    /// None of these rows exist until the Payments settings are first saved.</summary>
+    public const string StripeEnabled = "stripe_enabled";
+    public const string StripeFeeCategoryId = "stripe_fee_category_id";
+    public const string StripeDepositAccountId = "stripe_deposit_account_id";
+    public const string StripeDaysUntilDue = "stripe_days_until_due";
+    public const string StripeLastSync = "stripe_last_sync";
+    /// <summary>Random per database; part of every Stripe idempotency key, so two databases never collide.</summary>
+    public const string StripeInstallId = "stripe_install_id";
+
     /// <summary>2.3. Daily check for a newer release on GitHub (on by default), and what it last found.</summary>
     public const string UpdateCheckEnabled = "update_check_enabled";
     public const string UpdateLastCheck = "update_last_check";

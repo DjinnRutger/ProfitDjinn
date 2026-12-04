@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using ProfitDjinn.Core.Data;
 using ProfitDjinn.Core.Model;
 using ProfitDjinn.Core.Rules;
+using ProfitDjinn.Core.StripePay;
 
 namespace ProfitDjinn.Core.Services;
 
@@ -129,6 +130,10 @@ public sealed class InvoiceService
         {
             var invoice = Loader.Invoice(db, id, tx) ?? throw NotFound();
             EnsureUniqueNumber(db, tx, number, draft.InvoiceNumber, exceptId: id);
+            // 2.10: a Stripe copy cannot change once sent. Number, date, terms, notes and the paid
+            // box may; lines and customer may not, while it is open in Stripe.
+            if (draft.CustomerId != invoice.CustomerId || !SameLines(invoice.Lines, draft.Lines))
+                StripeLinks.RequireNotOpen(db, tx, id, invoice.InvoiceNumber, "have its lines or customer changed");
 
             long newCustomer = draft.CustomerId!.Value;
             // The current customer is allowed even if made inactive since (fixed in 2.0).
@@ -171,7 +176,9 @@ public sealed class InvoiceService
         int restored = db.Execute(
             "UPDATE work_order_lines SET status = 'completed', invoice_id = NULL, billed_at = NULL WHERE invoice_id = @id",
             new { id }, tx);
+        StripeLinks.RequireNotOpen(db, tx, id, number, "be deleted");
         RecurringInvoiceService.ForgetInvoices(db, tx, "id = @id", new { id });
+        StripeLinks.ForgetInvoices(db, tx, "id = @id", new { id });
         BankService.UnlinkInvoicePayments(db, tx, "invoice_id = @id", new { id });
         DeleteLines(db, tx, "invoice_id = @id", new { id });
         db.Execute("DELETE FROM payments WHERE invoice_id = @id", new { id }, tx);
@@ -195,8 +202,32 @@ public sealed class InvoiceService
     {
         if (!(amount > 0)) throw new UserFacingException("Payment amount must be greater than zero.");
         method = string.IsNullOrEmpty(method) ? "cash" : method;
+        if (method == PaymentMethods.Stripe)
+            throw new UserFacingException("Stripe payments are recorded by Sync with Stripe, not by hand. Choose how the money actually arrived.");
 
         return _db.InTransaction((db, tx) =>
+        {
+            // 2.10: open in Stripe means Stripe is asking for the whole balance. A hand payment that
+            // pays it all is fine (the next sync marks the Stripe copy paid); anything less is not.
+            var current = Loader.Invoice(db, invoiceId, tx) ?? throw NotFound();
+            double reduces = method == PaymentMethods.AccountCredit
+                ? Math.Min(amount, Loader.Customer(db, current.CustomerId, tx)?.AccountCredit ?? 0.0)
+                : amount;
+            if (PyMath.Round(reduces, 2) < PyMath.Round(current.BalanceDue, 2))
+                StripeLinks.RequireNotOpen(db, tx, invoiceId, current.InvoiceNumber, "take a partial payment or credit");
+            return RecordPaymentIn(db, tx, invoiceId, amount, method, checkNumber, date, notes, depositedTo, out _);
+        });
+    }
+
+    /// <summary>
+    /// 2.10. <see cref="RecordPayment"/> inside the caller's transaction, giving back the new
+    /// payment's id (null for account credit), so the Stripe sync can write the payment and its
+    /// link together. No Stripe checks here: the sync is the caller that records Stripe money.
+    /// </summary>
+    internal Notice RecordPaymentIn(SqliteConnection db, SqliteTransaction tx, long invoiceId, double amount, string method,
+        string? checkNumber, DateOnly? date, string? notes, long? depositedTo, out long? newPaymentId)
+    {
+        newPaymentId = null;
         {
             var invoice = Loader.Invoice(db, invoiceId, tx) ?? throw NotFound();
 
@@ -231,6 +262,7 @@ public sealed class InvoiceService
                 VALUES (@InvoiceId, @CustomerId, @Amount, @Method, @CheckNumber, @Date, @Notes, @now);
                 SELECT last_insert_rowid();
                 """, new { payment.InvoiceId, payment.CustomerId, payment.Amount, payment.Method, payment.CheckNumber, payment.Date, payment.Notes, now = SqlFormat.NowUtc() }, tx);
+            newPaymentId = paymentId;
             if (depositedTo is { } account)
                 BankService.LinkInvoicePayment(db, tx, account, paymentId, paymentDate, amount,
                     $"Payment on {invoice.InvoiceNumber} ({invoice.Customer?.Name ?? "customer"})");
@@ -255,13 +287,14 @@ public sealed class InvoiceService
             }
             SaveHeader(db, tx, invoice);
             return notice;
-        });
+        }
     }
 
     public Notice DeletePayment(long invoiceId, long paymentId) => _db.InTransaction((db, tx) =>
     {
         var invoice = Loader.Invoice(db, invoiceId, tx) ?? throw NotFound();
         BankService.UnlinkInvoicePayments(db, tx, "id = @paymentId AND invoice_id = @invoiceId", new { paymentId, invoiceId });
+        int fromStripe = StripeLinks.ForgetPayments(db, tx, "id = @paymentId AND invoice_id = @invoiceId", new { paymentId, invoiceId });
         if (db.Execute("DELETE FROM payments WHERE id = @paymentId AND invoice_id = @invoiceId", new { paymentId, invoiceId }, tx) == 0)
             throw new UserFacingException("That payment is not on this invoice. It may already have been deleted.");
 
@@ -273,7 +306,9 @@ public sealed class InvoiceService
             invoice.PaidDate = null;
         }
         SaveHeader(db, tx, invoice);
-        return Notice.Warning("Payment deleted.");
+        return Notice.Warning(fromStripe > 0
+            ? "Payment deleted. It came from Stripe, where it stays paid; refund it in the Stripe Dashboard if the money is going back."
+            : "Payment deleted.");
     });
 
     /// <summary>Deletes every payment and clears the paid flag. Applied account credit stays, as in 1.x.</summary>
@@ -281,6 +316,7 @@ public sealed class InvoiceService
     {
         var invoice = Loader.Invoice(db, invoiceId, tx) ?? throw NotFound();
         BankService.UnlinkInvoicePayments(db, tx, "invoice_id = @invoiceId", new { invoiceId });
+        StripeLinks.ForgetPayments(db, tx, "invoice_id = @invoiceId", new { invoiceId });
         db.Execute("DELETE FROM payments WHERE invoice_id = @invoiceId", new { invoiceId }, tx);
         invoice.Paid = false;
         invoice.PaidDate = null;
@@ -316,6 +352,12 @@ public sealed class InvoiceService
                 checks.Add("lines", $"Line {n}: the service end date is before its start date.");
         }
     }
+
+    /// <summary>2.10. True when the form's lines are the saved lines (text, quantity, amount, in order).</summary>
+    private static bool SameLines(IReadOnlyList<InvoiceLine> saved, IReadOnlyList<InvoiceLineDraft> typed) =>
+        saved.Count == typed.Count
+        && saved.Zip(typed).All(p => (p.First.Description ?? "").Trim() == (p.Second.Description ?? "").Trim()
+            && p.First.Quantity == p.Second.Quantity && PyMath.Round(p.First.Amount, 2) == PyMath.Round(p.Second.Amount, 2));
 
     private static void EnsureUniqueNumber(SqliteConnection db, SqliteTransaction tx, string number, string typed, long? exceptId)
     {

@@ -1,0 +1,156 @@
+using System.Globalization;
+using System.Net;
+using SN = global::Stripe;
+
+namespace ProfitDjinn.Core.StripePay;
+
+/// <summary>
+/// The real Stripe, through the official Stripe.net library (the API version is the one that
+/// library release is pinned to). Each method is one small, readable sequence of calls; every
+/// Stripe error becomes a <see cref="StripeProblem"/> whose message says what to do.
+/// </summary>
+public sealed class StripeGateway : IStripeGateway
+{
+    public const string LocalIdKey = "profitdjinn_customer_id";
+
+    private readonly SN.StripeClient _client;
+
+    public StripeGateway(string apiKey) => _client = new SN.StripeClient(apiKey);
+
+    public StripeCheck Check() => Call("check the key", () =>
+    {
+        var page = _client.V1.Customers.List(new SN.CustomerListOptions { Limit = 1 });
+        bool live = page.Data.FirstOrDefault()?.Livemode ?? false;
+        return new StripeCheck(live, page.Data.Count);
+    });
+
+    public IReadOnlyList<StripeCustomerRecord> Customers() => Call("read your Stripe customers", () =>
+        _client.V1.Customers.ListAutoPaging(new SN.CustomerListOptions { Limit = 100 })
+            .Where(c => c.Deleted != true)
+            .Select(ToRecord)
+            .ToList());
+
+    public StripeCustomerRecord Customer(string id) => Call("read the Stripe customer", () => ToRecord(_client.V1.Customers.Get(id)));
+
+    public StripeCustomerRecord CreateCustomer(string name, string email, string phone, long localId, string idempotencyKey) =>
+        Call("create the Stripe customer", () => ToRecord(_client.V1.Customers.Create(new SN.CustomerCreateOptions
+        {
+            Name = name,
+            Email = Blank(email),
+            Phone = Blank(phone),
+            Metadata = new Dictionary<string, string> { [LocalIdKey] = localId.ToString(CultureInfo.InvariantCulture) },
+        }, new SN.RequestOptions { IdempotencyKey = idempotencyKey })));
+
+    public void TagCustomer(string id, long localId) => Call("label the Stripe customer", () =>
+        _client.V1.Customers.Update(id, new SN.CustomerUpdateOptions
+        {
+            Metadata = new Dictionary<string, string> { [LocalIdKey] = localId.ToString(CultureInfo.InvariantCulture) },
+        }));
+
+    public StripeInvoiceRecord CreateInvoice(StripeInvoiceRequest r) => Call("create the Stripe invoice", () =>
+    {
+        var meta = new Dictionary<string, string>
+        {
+            ["profitdjinn_invoice_id"] = r.LocalId.ToString(CultureInfo.InvariantCulture),
+            ["profitdjinn_invoice_number"] = r.LocalNumber,
+        };
+        // auto_advance off: ProfitDjinn finalizes and sends itself, right now, exactly once.
+        var invoice = _client.V1.Invoices.Create(new SN.InvoiceCreateOptions
+        {
+            Customer = r.CustomerId,
+            CollectionMethod = "send_invoice",
+            DaysUntilDue = r.DaysUntilDue,
+            AutoAdvance = false,
+            PendingInvoiceItemsBehavior = "exclude",
+            Description = $"Invoice {r.LocalNumber}",
+            Metadata = meta,
+        }, Key(r, "create"));
+
+        int n = 0;
+        foreach (var line in r.Lines)
+        {
+            n++;
+            _client.V1.InvoiceItems.Create(new SN.InvoiceItemCreateOptions
+            {
+                Customer = r.CustomerId,
+                Invoice = invoice.Id,
+                Amount = line.AmountCents,
+                Currency = "usd",
+                Description = line.Description,
+            }, Key(r, $"item-{n}"));
+        }
+
+        if (invoice.Status == "draft")
+            invoice = _client.V1.Invoices.FinalizeInvoice(invoice.Id, new SN.InvoiceFinalizeOptions { AutoAdvance = false }, Key(r, "finalize"));
+        if (r.SendEmail && invoice.Status == "open")
+            invoice = _client.V1.Invoices.SendInvoice(invoice.Id, null, Key(r, "send"));
+        return ToRecord(invoice);
+    });
+
+    public StripeInvoiceRecord Invoice(string id) => Call("read the Stripe invoice", () => ToRecord(_client.V1.Invoices.Get(id)));
+
+    public StripeInvoiceRecord Void(string id) => Call("void the Stripe invoice", () => ToRecord(_client.V1.Invoices.VoidInvoice(id)));
+
+    public StripeInvoiceRecord MarkPaidOutOfBand(string id) => Call("mark the Stripe invoice paid", () =>
+        ToRecord(_client.V1.Invoices.Pay(id, new SN.InvoicePayOptions { PaidOutOfBand = true })));
+
+    public IReadOnlyList<StripeInvoicePaymentRecord> PaidPayments(string invoiceId) => Call("read the invoice's Stripe payments", () =>
+        _client.V1.InvoicePayments.ListAutoPaging(new SN.InvoicePaymentListOptions { Invoice = invoiceId, Status = "paid" })
+            .Select(p => new StripeInvoicePaymentRecord(p.Id, p.AmountPaid ?? 0, p.StatusTransitions?.PaidAt, p.Payment?.PaymentIntentId))
+            .ToList());
+
+    public long? Fee(string paymentIntentId) => Call("read Stripe's fee", () =>
+    {
+        var intent = _client.V1.PaymentIntents.Get(paymentIntentId, new SN.PaymentIntentGetOptions
+        {
+            Expand = new List<string> { "latest_charge.balance_transaction" },
+        });
+        return intent.LatestCharge?.BalanceTransaction?.Fee;
+    });
+
+    // ------------------------------------------------------------------ helpers
+
+    private static SN.RequestOptions Key(StripeInvoiceRequest r, string step) => new() { IdempotencyKey = $"{r.IdempotencyBase}-{step}" };
+
+    private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
+    private static StripeCustomerRecord ToRecord(SN.Customer c) => new(
+        c.Id, c.Name ?? "", c.Email ?? "", c.Phone ?? "", c.Created,
+        c.Metadata is not null && c.Metadata.TryGetValue(LocalIdKey, out var v) && long.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out long id) ? id : null);
+
+    private static StripeInvoiceRecord ToRecord(SN.Invoice i) =>
+        new(i.Id, i.Number, i.HostedInvoiceUrl, i.Status ?? "", i.Livemode, i.AmountRemaining);
+
+    private static void Call(string what, Action work) => Call<object?>(what, () => { work(); return null; });
+
+    /// <summary>Runs one Stripe exchange and turns any failure into words the user can act on.</summary>
+    private static T Call<T>(string what, Func<T> work)
+    {
+        try
+        {
+            return work();
+        }
+        catch (SN.StripeException e)
+        {
+            string detail = e.StripeError?.Message ?? e.Message;
+            if (e.StripeError?.Type == "api_connection_error" || e.InnerException is HttpRequestException or TaskCanceledException)
+                throw new StripeProblem($"Could not reach Stripe to {what}. Check the internet connection and try again. Nothing was changed in ProfitDjinn.", e);
+            throw e.HttpStatusCode switch
+            {
+                HttpStatusCode.Unauthorized => new StripeProblem($"Stripe refused the key while trying to {what}. It may have been rolled or deleted: paste a current key in Settings > Payments.", e),
+                HttpStatusCode.Forbidden => new StripeProblem($"The Stripe key is not allowed to {what}. If it is a restricted key, give it the permissions listed in Settings > Payments. Stripe said: {detail}", e),
+                HttpStatusCode.NotFound => new StripeProblem($"Stripe could not find what ProfitDjinn asked for while trying to {what}. The key may be for a different Stripe account, or test mode instead of live mode. Stripe said: {detail}", e, notFound: true),
+                HttpStatusCode.TooManyRequests => new StripeProblem($"Stripe asked ProfitDjinn to slow down while trying to {what}. Wait a minute and try again.", e),
+                _ => new StripeProblem($"Stripe could not {what}. Stripe said: {detail}", e),
+            };
+        }
+        catch (HttpRequestException e)
+        {
+            throw new StripeProblem($"Could not reach Stripe to {what}. Check the internet connection and try again. Nothing was changed in ProfitDjinn.", e);
+        }
+        catch (TaskCanceledException e)
+        {
+            throw new StripeProblem($"Stripe did not answer in time while trying to {what}. Try again in a minute.", e);
+        }
+    }
+}

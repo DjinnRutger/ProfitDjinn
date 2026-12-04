@@ -144,9 +144,7 @@ public sealed class BankService
                 SELECT last_insert_rowid();
                 """, new { cat, date = d.Date!.Value, desc = d.Description, @ref = d.Reference, amount = d.Amount!.Value, notes = d.Notes, now = SqlFormat.NowUtc() }, tx);
             long paymentId = ExpenseService.InsertPayment(db, tx, expenseId, d.Amount!.Value, PaymentMethods.Other, null, d.Date!.Value, "", PaidFrom.Business, account.Id, d.Description);
-            long txnId = db.ExecuteScalar<long>("SELECT id FROM bank_transactions WHERE expense_payment_id = @paymentId", new { paymentId }, tx);
-            db.Execute("UPDATE bank_transactions SET kind = 'fee', status = @status, reference = @ref, notes = @notes, expense_id = @expenseId WHERE id = @txnId",
-                new { status, @ref = d.Reference, notes = d.Notes, expenseId, txnId }, tx);
+            long txnId = LabelAsFee(db, tx, paymentId, expenseId, status, d.Reference, d.Notes);
             return new Created(txnId, Notice.Success($"Fee of ${Fmt.F2(d.Amount!.Value)} recorded in '{account.Name}' and as an expense."));
         }
         long id = Insert(db, tx, account.Id, d.Date!.Value, d.Description, signed, d.Kind, status, null, d.Reference, d.Notes);
@@ -294,6 +292,20 @@ public sealed class BankService
         ActiveAccount(db, tx, accountId);
         long id = Insert(db, tx, accountId, date, description, -amount, TxnKind.ExpensePayment, TxnStatus.Pending, null, "", "");
         db.Execute("UPDATE bank_transactions SET expense_payment_id = @expensePaymentId WHERE id = @id", new { expensePaymentId, id }, tx);
+    }
+
+    /// <summary>
+    /// Turns the account row an expense payment just created into a fee row tied to the expense:
+    /// one row, so the fee reaches the P&amp;L once (as the expense). Returns the row id.
+    /// Used by Money Out typed as a fee, and by the 2.10 Stripe sync for Stripe's fees.
+    /// </summary>
+    internal static long LabelAsFee(SqliteConnection db, SqliteTransaction tx, long expensePaymentId, long expenseId,
+        string status, string reference, string notes)
+    {
+        long txnId = db.ExecuteScalar<long>("SELECT id FROM bank_transactions WHERE expense_payment_id = @expensePaymentId", new { expensePaymentId }, tx);
+        db.Execute("UPDATE bank_transactions SET kind = 'fee', status = @status, reference = @reference, notes = @notes, expense_id = @expenseId WHERE id = @txnId",
+            new { status, reference, notes, expenseId, txnId }, tx);
+        return txnId;
     }
 
     internal static void LinkInvoicePayment(SqliteConnection db, SqliteTransaction tx, long accountId, long paymentId, DateOnly date, double amount, string description)

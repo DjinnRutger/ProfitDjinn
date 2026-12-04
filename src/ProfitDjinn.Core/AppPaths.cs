@@ -57,5 +57,11 @@ public sealed class AppPaths
     /// <summary>Copies saved automatically before a new version upgrades the database.</summary>
     public string UpgradeBackupFolder => Path.Combine(DataFolder, "backups");
 
+    /// <summary>2.10. The Stripe secret key, encrypted for this Windows user (DPAPI). Not in any backup.</summary>
+    public string StripeKeyPath => Path.Combine(DataFolder, "stripe.key");
+
+    /// <summary>2.10. The stand-in Stripe used by smoke runs (PROFITDJINN_STRIPE_FAKE=1 with PROFITDJINN_DATA_DIR).</summary>
+    public string FakeStripePath => Path.Combine(DataFolder, "stripe-fake.json");
+
     public void EnsureExists() => Directory.CreateDirectory(DataFolder);
 }

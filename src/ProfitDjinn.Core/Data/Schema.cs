@@ -485,6 +485,38 @@ public static class Schema
         "CREATE INDEX IF NOT EXISTS ix_purchase_order_lines_po ON purchase_order_lines (purchase_order_id)",
     };
 
+    /// <summary>
+    /// 2.10 Stripe (docs/stripe-readiness.md). One generic link table instead of provider columns
+    /// on 1.x tables: entity is customer, invoice or payment; external_id is Stripe's id
+    /// (cus_, in_, inpay_). A payment link outlives a deleted payment with local_id NULL, so the
+    /// next sync never imports that Stripe payment again. stripe_auto_send lists the recurring
+    /// schedules whose invoices are sent with Stripe as they are issued.
+    /// </summary>
+    private static readonly string[] StripeTables =
+    {
+        """
+        CREATE TABLE IF NOT EXISTS external_links (
+        	id INTEGER NOT NULL,
+        	provider VARCHAR(20) NOT NULL,
+        	entity VARCHAR(30) NOT NULL,
+        	local_id INTEGER,
+        	external_id VARCHAR(100) NOT NULL,
+        	data TEXT,
+        	synced_at DATETIME,
+        	created_at DATETIME,
+        	PRIMARY KEY (id)
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_external_links_external ON external_links (provider, external_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_external_links_local ON external_links (provider, entity, local_id) WHERE local_id IS NOT NULL",
+        """
+        CREATE TABLE IF NOT EXISTS stripe_auto_send (
+        	recurring_id INTEGER NOT NULL,
+        	PRIMARY KEY (recurring_id)
+        )
+        """,
+    };
+
     /// <summary>Run at every start. Safe to run any number of times.</summary>
     public static void Ensure(Database database)
     {
@@ -500,6 +532,7 @@ public static class Schema
             foreach (string sql in ServiceDateTables) db.Execute(sql, transaction: tx);
             foreach (string sql in Tables26) db.Execute(sql, transaction: tx);
             foreach (string sql in PurchaseOrderTables) db.Execute(sql, transaction: tx);
+            foreach (string sql in StripeTables) db.Execute(sql, transaction: tx);
             db.Execute("""
                 DELETE FROM invoice_line_service WHERE NOT EXISTS
                     (SELECT 1 FROM invoice_lines l WHERE l.id = invoice_line_service.line_id AND l.invoice_id = invoice_line_service.invoice_id
