@@ -376,10 +376,13 @@ not `Stripe`, which clashes with Stripe.net; the gateway aliases the SDK as `SN`
   `PROFITDJINN_STRIPE_FAKE=1` with `PROFITDJINN_DATA_DIR` makes the app use
   `<data>\stripe-fake.json`. `tools/Smoke/Smoke-Stripe.ps1` seeds it, links a typo'd customer to
   the existing Stripe one, sends, pays in the file, syncs, and checks the database.
-- **Not verified against real Stripe yet**: `StripeGateway` has never run, and the restricted-key
-  permission list is from the API reference. `StripeLiveTests` does it in test mode: set
+- **Verified against real Stripe test mode** (2026-12-04) by `StripeLiveTests`: set
   `PROFITDJINN_STRIPE_TEST_KEY` to a test key and run `dotnet test --filter StripeLiveTests`
-  (skipped without it). Do that before the first release a real user runs.
+  (skipped without it). Run it after any gateway change. It used a full `sk_test_` key: the
+  restricted-key permission list (README, Settings help) is still from the API reference only.
+- **Stripe refuses a `send_invoice` invoice for a customer with no email** (the first live run
+  found it; the fake now enforces it). `SendInvoice` re-reads a no-email Stripe customer (the
+  email may have been added in the Dashboard) and refuses before creating anything if still none.
 - Background syncs (start-up, timer) only show a notice, never `Reload`: a reload rebuilds the
   page and loses a half-typed form. The same background problem is shown once, not every tick.
 

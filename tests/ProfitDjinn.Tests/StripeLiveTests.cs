@@ -41,7 +41,7 @@ public class StripeLiveTests
         Assert.True(s.Stripe.Enabled);
 
         string run = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-        long customer = s.Customers.Create(new CustomerDraft($"ProfitDjinn live test {run}", "", "", "", "", "", "", "", "", true)).Id;
+        long customer = s.Customers.Create(new CustomerDraft($"ProfitDjinn live test {run}", "", "", "", "", "", "", "live-test@example.com", "", true)).Id;
         s.Stripe.CreateCustomer(customer, despiteSimilar: true);
         long invoice = s.Invoices.Create(new InvoiceDraft(customer, s.Invoices.NextNumber(), DateOnly.FromDateTime(DateTime.Today), "", "", "", false,
             new[] { new InvoiceLineDraft("Live test, 1.5 hours at $40", 1.5, 60), new InvoiceLineDraft("Parts", 1, 12.34) })).Id;
@@ -52,7 +52,11 @@ public class StripeLiveTests
         Assert.Equal(7234, link.Data.AmountCents);   // 60.00 + 12.34
         Assert.StartsWith("https://invoice.stripe.com/", link.Data.Url);
 
-        new SN.StripeClient(key).V1.Invoices.Pay(link.StripeId, new SN.InvoicePayOptions { PaymentMethod = "pm_card_visa" });
+        // The customer pays: Stripe's test card, attached to the customer first (Stripe requires it).
+        var stripe = new SN.StripeClient(key);
+        var card = stripe.V1.PaymentMethods.Attach("pm_card_visa",
+            new SN.PaymentMethodAttachOptions { Customer = s.Stripe.LinkedCustomer(customer)!.StripeId });
+        stripe.V1.Invoices.Pay(link.StripeId, new SN.InvoicePayOptions { PaymentMethod = card.Id });
 
         // The fee can take a moment to settle; later syncs pick it up.
         StripeSyncResult first = s.Stripe.Sync();

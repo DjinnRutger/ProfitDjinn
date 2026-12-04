@@ -245,9 +245,10 @@ public sealed class StripeService
     public StripeInvoiceLink? InvoiceLink(long invoiceId) => _db.Run(db => StripeLinks.InvoiceLink(db, null, invoiceId));
 
     /// <summary>
-    /// Creates the invoice in Stripe for its balance due, finalizes it and, when the Stripe
-    /// customer has an email, has Stripe email it. The invoice keeps its ProfitDjinn number;
-    /// Stripe's own number is kept on the link.
+    /// Creates the invoice in Stripe for its balance due, finalizes it and has Stripe email it.
+    /// Stripe refuses a pay-online (send_invoice) invoice for a customer with no email, so that is
+    /// checked first, reading the Stripe customer fresh in case the email was added there since
+    /// linking. The invoice keeps its ProfitDjinn number; Stripe's own number is kept on the link.
     /// </summary>
     public Notice SendInvoice(long invoiceId)
     {
@@ -261,10 +262,11 @@ public sealed class StripeService
         if (customer.Data.Livemode != LiveKey)
             throw new UserFacingException($"{invoice.Customer?.Name} was linked to Stripe with a {(customer.Data.Livemode ? "live" : "test")} key, and the key saved now is a {(LiveKey ? "live" : "test")} key. Unlink the customer on their page and link them again.");
         var lines = StripeLines.Map(invoice);
+        customer = WithEmail(invoice.CustomerId, customer);
 
         int attempt = _db.Run(db => PriorSends(db, invoiceId));
         var request = new StripeInvoiceRequest(customer.StripeId, lines, DaysUntilDue, invoice.InvoiceNumber, invoiceId,
-            SendEmail: customer.Data.Email.Length > 0, IdempotencyKey("inv", invoiceId, invoice.CreatedAt + invoice.InvoiceNumber, attempt));
+            SendEmail: true, IdempotencyKey("inv", invoiceId, invoice.CreatedAt + invoice.InvoiceNumber, attempt));
         var sent = Gateway().CreateInvoice(request);
 
         _db.InTransaction((db, tx) =>
@@ -275,10 +277,27 @@ public sealed class StripeService
             StripeLinks.Insert(db, tx, StripeLinks.Invoice, invoiceId, sent.Id,
                 new InvoiceLinkData(sent.Number, sent.HostedUrl, sent.Status, sent.Livemode, request.SendEmail, lines.Sum(l => l.AmountCents), invoiceId));
         });
-        string who = customer.Data.Email.Length > 0
-            ? $"Stripe emailed it to {customer.Data.Email}"
-            : "the Stripe customer has no email, so copy the payment link and send it yourself";
-        return Notice.Success($"Invoice {invoice.InvoiceNumber} sent with Stripe for ${Fmt.F2(invoice.BalanceDue)}: {who}.");
+        return Notice.Success($"Invoice {invoice.InvoiceNumber} sent with Stripe for ${Fmt.F2(invoice.BalanceDue)}: Stripe emailed it to {customer.Data.Email}.");
+    }
+
+    /// <summary>
+    /// The link, with the Stripe customer's email. A link saved with no email is read again from
+    /// Stripe (the email may have been added in the Dashboard since) and the link updated; still
+    /// none, and the send is refused before anything is created.
+    /// </summary>
+    private StripeCustomerLink WithEmail(long customerId, StripeCustomerLink link)
+    {
+        if (link.Data.Email.Length > 0) return link;
+        var fresh = Gateway().Customer(link.StripeId);
+        if (string.IsNullOrWhiteSpace(fresh.Email))
+            throw new UserFacingException($"Stripe needs an email address for {(fresh.Name.Length > 0 ? fresh.Name : link.StripeId)} before it can send a pay-online invoice: it emails the invoice and the payment link. Add the email to this customer in your Stripe Dashboard, then send again.");
+        var data = link.Data with { Name = fresh.Name, Email = fresh.Email, Phone = fresh.Phone };
+        _db.InTransaction((db, tx) =>
+        {
+            var row = StripeLinks.ByLocal(db, tx, StripeLinks.Customer, customerId)!;
+            StripeLinks.Save(db, tx, row.Id, data);
+        });
+        return link with { Data = data };
     }
 
     /// <summary>Voids the open Stripe copy, so the invoice can be changed, paid by hand or deleted.</summary>

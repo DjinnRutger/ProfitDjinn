@@ -158,7 +158,7 @@ public static class StripeUi
 
         string to = link.Data.Email.Length > 0
             ? $"Stripe will email the invoice and a payment link to {link.Data.Email}."
-            : "This Stripe customer has no email, so Stripe will not send it: copy the payment link from the invoice and send it yourself.";
+            : "Stripe has no email for this customer, and it needs one to send the invoice. If you have added it in your Stripe Dashboard since linking, Send reads it from there; otherwise add it there first.";
         var body = Ui.Stack(10,
             Ui.Text($"Send invoice {inv.InvoiceNumber} with Stripe for {Ui.Money(inv.BalanceDue)}?", "Body", 15, wrap: true),
             Ui.Card(Ui.Stack(2,
@@ -254,7 +254,7 @@ public static class StripeUi
         {
             badge = Ui.Badge("Waiting in Stripe", "info");
             body.Children.Add(Ui.Muted($"Stripe invoice {link.Data.Number ?? link.StripeId} for {Ui.Money(link.Data.AmountCents / 100.0)}" +
-                (link.Data.Emailed ? ", emailed by Stripe." : ", not emailed: send the link yourself."), 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+                (link.Data.Emailed ? ", emailed by Stripe." : "."), 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
             if (link.Data.Url is { } url)
             {
                 body.Children.Add(Ui.Text(url, "Body", 12).Also(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.ToolTip = url; t.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont"); }).Margin(0, 8, 0, 8));

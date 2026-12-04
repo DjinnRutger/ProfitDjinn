@@ -106,6 +106,9 @@ public sealed class FakeStripeGateway : IStripeGateway
         return 0;
     });
 
+    /// <summary>As if the email were changed in the Stripe Dashboard.</summary>
+    public void SetEmail(string customerId, string email) => Change(s => { FindCustomer(s, customerId).Email = email; return 0; });
+
     public void SetOffline(bool offline) => Change(s => { s.Offline = offline; return 0; });
 
     // ------------------------------------------------------------------ IStripeGateway
@@ -137,7 +140,9 @@ public sealed class FakeStripeGateway : IStripeGateway
         Log(s, "create-invoice");
         string key = r.IdempotencyBase + "-create";
         if (s.Idempotency.TryGetValue(key, out var done)) return ToRecord(s, FindInvoice(s, done));
-        FindCustomer(s, r.CustomerId);
+        // As Stripe: a send_invoice invoice needs a customer email.
+        if (string.IsNullOrWhiteSpace(FindCustomer(s, r.CustomerId).Email))
+            throw new StripeProblem("Stripe could not create the Stripe invoice. Stripe said: The customer needs a valid email when `collection_method=send_invoice`.");
         var i = new FakeInvoice
         {
             Id = $"in_fake{s.Next++}",

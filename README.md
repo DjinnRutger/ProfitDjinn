@@ -82,10 +82,12 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
     written differently, or a typo) and you pick one, or confirm creating a new one. **Match
     Customers to Stripe** in Settings does this for everyone at once. A linked customer's page
     shows who Stripe bills and any difference in name or email.
+  - **Email required.** Stripe will only send a pay-online invoice to a customer with an email
+    address, so add it to the customer in your Stripe Dashboard before sending.
   - **Key:** a restricted key (Stripe Dashboard > Developers > API keys) is safer than the
     secret key. Give it **Write** on Customers, Invoices and Invoice items, and **Read** on
-    Payment intents, Charges and Balance transactions (taken from Stripe's API reference; not yet
-    confirmed against a real account in this beta). A test key (`rk_test_...`) works with
+    Payment intents, Charges and Balance transactions (taken from Stripe's API reference; the
+    beta was tested with a full test-mode secret key, not yet with a restricted one). A test key (`rk_test_...`) works with
     Stripe's test mode and moves no real money.
   - Once sent, the Stripe invoice cannot change, so ProfitDjinn refuses to change its lines or
     customer, delete it, or take a partial payment or credit on it until you **Void in Stripe**

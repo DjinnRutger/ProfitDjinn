@@ -211,13 +211,21 @@ public class StripeTests
     }
 
     [Fact]
-    public void A_customer_without_email_is_not_emailed()
+    public void A_customer_without_email_is_refused_until_Stripe_has_one()
     {
+        // Real Stripe refuses a send_invoice invoice for a customer with no email (found by StripeLiveTests).
         var e = Open();
         long c = Linked(e, "No Email Co", "");
         long inv = Invoice(e.S, c);
-        Assert.Contains("copy the payment link", e.S.Stripe.SendInvoice(inv).Message);
-        Assert.False(e.Fake.Current.Invoices.Single().Emailed);
+        Assert.Contains("needs an email address", Assert.Throws<UserFacingException>(() => e.S.Stripe.SendInvoice(inv)).Message);
+        Assert.Empty(e.Fake.Current.Invoices);
+        Assert.Null(e.S.Stripe.InvoiceLink(inv));
+
+        // Added in the Stripe Dashboard: the next send reads it and remembers it.
+        e.Fake.SetEmail(e.S.Stripe.LinkedCustomer(c)!.StripeId, "board@noemail.example");
+        Assert.Contains("emailed it to board@noemail.example", e.S.Stripe.SendInvoice(inv).Message);
+        Assert.True(e.Fake.Current.Invoices.Single().Emailed);
+        Assert.Equal("board@noemail.example", e.S.Stripe.LinkedCustomer(c)!.Data.Email);
         Assert.StartsWith("https://invoice.stripe.com/", e.S.Stripe.PaymentUrl(inv));
     }
 
