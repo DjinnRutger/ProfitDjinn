@@ -20,6 +20,70 @@ public static class InvoicePdf
     private const double PageW = 210, PageH = 297, Margin = 15, CellMargin = PdfWriter.CellMargin;
     private const double LineH = 5.5, RowPad = 1.5, RowMinH = 7.0, FooterReserve = 30.0, ServiceH = 4.5;
     private static readonly XColor Navy = XColor.FromArgb(28, 52, 88);
+    private static readonly XColor Green = XColor.FromArgb(25, 135, 84);
+
+    /// <summary>One row of the totals block: a right-aligned label and an amount.</summary>
+    public sealed record TotalRow(string Label, string Amount, bool Bold = false, bool Paid = false);
+
+    /// <summary>
+    /// 2.11. The totals block. An invoice with no payments and not marked paid gets exactly the
+    /// rows it always had. Once money has come in it lists each payment (date, method, check
+    /// number) and ends with the balance due; a paid invoice also gets a "Paid in full" line.
+    /// Public so the rows can be tested without reading text back out of the PDF.
+    /// </summary>
+    public static List<TotalRow> TotalRows(Invoice invoice)
+    {
+        var rows = new List<TotalRow>();
+        bool money = invoice.Payments.Count > 0 || invoice.Paid;
+        if (invoice.CreditApplied > 0)
+        {
+            rows.Add(new("Subtotal:", PyMath.Dollars(invoice.Total)));
+            rows.Add(new("Credit:", "-" + PyMath.Dollars(invoice.CreditApplied)));
+            rows.Add(money ? new("Invoice Total:", PyMath.Dollars(invoice.NetTotal))
+                           : new("Amount Due:", PyMath.Dollars(invoice.NetTotal), Bold: true));
+        }
+        else
+        {
+            rows.Add(money ? new("Invoice Total:", PyMath.Dollars(invoice.Total))
+                           : new("Total:", PyMath.Dollars(invoice.Total), Bold: true));
+        }
+        if (!money) return rows;
+
+        foreach (var p in invoice.Payments)
+            rows.Add(new($"{PaymentText(p)}:", "-" + PyMath.Dollars(p.Amount), Paid: true));
+        if (invoice.Payments.Count == 0)
+        {
+            // Marked paid with no payment records (invoices from before payment tracking).
+            string when = invoice.PaidDate is { } d ? $" {d:yyyy-MM-dd}" : "";
+            rows.Add(new($"Paid{when}:", "-" + PyMath.Dollars(invoice.NetTotal), Paid: true));
+        }
+        if (invoice.CreditAmount > 0.005)
+            rows.Add(new("Overpaid, credited to account:", PyMath.Dollars(invoice.CreditAmount)));
+        rows.Add(new("Balance Due:", PyMath.Dollars(invoice.BalanceDue), Bold: true));
+        return rows;
+    }
+
+    /// <summary>"Payment 2026-12-01, Check #1042". Notes are left off: they may be private.</summary>
+    public static string PaymentText(Payment p)
+    {
+        string method = p.MethodLabel;
+        if (p.Method == PaymentMethods.Check && !string.IsNullOrWhiteSpace(p.CheckNumber))
+            method += $" #{p.CheckNumber!.Trim()}";
+        return $"Payment {p.Date:yyyy-MM-dd}, {method}";
+    }
+
+    /// <summary>The Stripe "Pay online" block is printed only while something is still owed.</summary>
+    public static bool ShowsPayOnline(Invoice invoice, string? payUrl) => !string.IsNullOrEmpty(payUrl) && invoice.BalanceDue > 0;
+
+    /// <summary>The line under the totals of a paid invoice, or null while anything is owed.</summary>
+    public static string? PaidInFullText(Invoice invoice)
+    {
+        if (!invoice.Paid) return null;
+        string text = "Paid in full";
+        if (invoice.PaidDate is { } d) text += $" on {d:yyyy-MM-dd}";
+        if (invoice.Payments.Count > 0) text += $" by {invoice.PaidVia}";
+        return text + ". Thank you.";
+    }
 
     /// <param name="payUrl">2.10. Stripe's payment page for this invoice, printed under the terms
     /// as "Pay online". Null (the default) prints the invoice exactly as before.</param>
@@ -63,8 +127,11 @@ public static class InvoicePdf
         }
         w.Cell(rightX, top + 12, effW - half, 6, $"Invoice #: {invoice.InvoiceNumber}", 10, align: Align.Right);
         w.Cell(rightX, top + 18, effW - half, 6, $"Date: {invoice.Date:yyyy-MM-dd}", 10, align: Align.Right);
+        // 2.11: a paid invoice says so at the top, under the date.
+        if (invoice.Paid)
+            w.Cell(rightX, top + 25, effW - half, 8, "PAID", 16, bold: true, align: Align.Right, color: Green);
 
-        double y = Math.Max(leftY + 3, top + 28);
+        double y = Math.Max(leftY + 3, invoice.Paid ? top + 35 : top + 28);
         w.Line(Margin, y, Margin + effW, y, XColor.FromArgb(180, 180, 180));
         y += 5;
 
@@ -135,25 +202,28 @@ public static class InvoicePdf
         y += 5;
 
         // ---- totals ----
-        double labelX = Margin + effW - colUp - colTot, valueX = labelX + colUp;
-        if (y + (invoice.CreditApplied > 0 ? 21 : 7) > PageH - FooterReserve) { w.NewPage(); y = Margin; }
-        if (invoice.CreditApplied > 0)
+        // Labels are right-aligned to the Unit Price column's right edge, so a long payment
+        // label grows to the left; the short labels sit exactly where 1.x put them.
+        double labelRight = Margin + effW - colTot, valueX = labelRight;
+        var totals = TotalRows(invoice);
+        string? paidInFull = PaidInFullText(invoice);
+        double totalsH = totals.Sum(r => r.Bold ? 7.0 : 6.0) + (paidInFull is null ? 0 : 8);
+        if (y + totalsH > PageH - FooterReserve) { w.NewPage(); y = Margin; }
+        foreach (var row in totals)
         {
-            w.Cell(labelX, y, colUp, 6, "Subtotal:", 10, align: Align.Right);
-            w.Cell(valueX, y, colTot, 6, PyMath.Dollars(invoice.Total), 10, align: Align.Right);
-            y += 6;
-            w.Cell(labelX, y, colUp, 6, "Credit:", 10, align: Align.Right);
-            w.Cell(valueX, y, colTot, 6, "-" + PyMath.Dollars(invoice.CreditApplied), 10, align: Align.Right);
-            y += 6;
-            w.Cell(labelX, y, colUp, 7, "Amount Due:", 11, bold: true, align: Align.Right);
-            w.Cell(valueX, y, colTot, 7, PyMath.Dollars(invoice.NetTotal), 11, bold: true, align: Align.Right);
-            y += 7;
+            double h = row.Bold ? 7 : 6, size = row.Bold ? 11 : 10;
+            if (y + h > PageH - FooterReserve) { w.NewPage(); y = Margin; }   // more payments than a page holds
+            var color = row.Paid ? Green : (XColor?)null;
+            w.Cell(Margin, y, labelRight - Margin, h, row.Label, size, bold: row.Bold, align: Align.Right, color: color);
+            w.Cell(valueX, y, colTot, h, row.Amount, size, bold: row.Bold, align: Align.Right, color: color);
+            y += h;
         }
-        else
+        if (paidInFull is not null)
         {
-            w.Cell(labelX, y, colUp, 7, "Total:", 11, bold: true, align: Align.Right);
-            w.Cell(valueX, y, colTot, 7, PyMath.Dollars(invoice.Total), 11, bold: true, align: Align.Right);
-            y += 7;
+            if (y + 8 > PageH - FooterReserve) { w.NewPage(); y = Margin; }
+            y += 2;
+            w.Cell(Margin, y, effW, 6, paidInFull, 10, bold: true, align: Align.Right, color: Green);
+            y += 6;
         }
         y += 8;
 
@@ -180,7 +250,7 @@ public static class InvoicePdf
         if (!string.IsNullOrEmpty(invoice.Term2)) { w.Cell(Margin, y, effW, 5, invoice.Term2, 9, color: gray); y += 5; }
 
         // ---- 2.10: pay online (Stripe) ----
-        if (!string.IsNullOrEmpty(payUrl))
+        if (ShowsPayOnline(invoice, payUrl))
         {
             var urlLines = w.Wrap(payUrl, effW - 2 * CellMargin, 9, bold: false);
             if (y + 6 + 5 + urlLines.Count * 5 > PageH - FooterReserve) { w.NewPage(); y = Margin; }

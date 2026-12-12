@@ -386,6 +386,16 @@ not `Stripe`, which clashes with Stripe.net; the gateway aliases the SDK as `SN`
 - Background syncs (start-up, timer) only show a notice, never `Reload`: a reload rebuilds the
   page and loses a half-typed form. The same background problem is shown once, not every tick.
 
+## 2.11: payments on the invoice PDF
+
+- `InvoicePdf.TotalRows` builds the totals block. An invoice with no payments and not marked paid
+  prints exactly the rows it always did. Once money is in: "Invoice Total", one green row per
+  payment (date, method, check number; notes are left off as they may be private), an overpayment
+  row if any, then "Balance Due". Marked paid with no payment rows prints one "Paid <date>" row.
+- A paid invoice gets a green "PAID" under the date and a "Paid in full on <date> by <methods>"
+  line. The Stripe "Pay online" block prints only while a balance is due (`ShowsPayOnline`).
+- Long payment lists page-break row by row. Tests: `InvoicePdfPaymentTests`.
+
 ## 1.x reference (Flask, in legacy/)
 
 Everything below describes the 1.x code in `legacy/`. It stays accurate for that code.
