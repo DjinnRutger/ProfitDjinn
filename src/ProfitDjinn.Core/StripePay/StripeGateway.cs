@@ -79,6 +79,7 @@ public sealed class StripeGateway : IStripeGateway
                 Amount = line.Quantity is null ? line.AmountCents : null,
                 QuantityDecimal = line.Quantity,
                 UnitAmountDecimal = line.UnitCents,
+                Period = Period(line),
                 Currency = "usd",
                 Description = line.Description,
             }, Key(r, $"item-{n}"));
@@ -127,6 +128,20 @@ public sealed class StripeGateway : IStripeGateway
     // ------------------------------------------------------------------ helpers
 
     private static SN.RequestOptions Key(StripeInvoiceRequest r, string step) => new() { IdempotencyKey = $"{r.IdempotencyBase}-{step}" };
+
+    /// <summary>
+    /// The service dates as Stripe times. Midday UTC is the same calendar day in every US time zone,
+    /// whatever the account is set to. The end is an hour later than the start's time because Stripe
+    /// prints a period only when start and end differ, and a single service date must still show.
+    /// </summary>
+    private static SN.InvoiceItemPeriodOptions? Period(StripeLine line) =>
+        line.ServiceStart is { } start && line.ServiceEnd is { } end
+            ? new SN.InvoiceItemPeriodOptions
+            {
+                Start = start.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Utc),
+                End = end.ToDateTime(new TimeOnly(13, 0), DateTimeKind.Utc),
+            }
+            : null;
 
     private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 

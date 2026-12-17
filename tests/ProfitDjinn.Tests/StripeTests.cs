@@ -226,6 +226,20 @@ public class StripeTests
         Assert.Equal(new StripeLine(description, 2000), StripeLines.Map(invoice).Single());
     }
 
+    [Theory]
+    [InlineData("2026-09-01", "2026-09-30", "Work", "2026-09-01", "2026-09-30")]
+    [InlineData("2026-09-15", null, "Work", "2026-09-15", "2026-09-15")]
+    [InlineData(null, "2026-09-30", "Work, Service: through 09/30/26", null, null)]   // Stripe needs a start
+    [InlineData(null, null, "Work", null, null)]
+    public void Service_dates_go_to_Stripe_as_the_period_not_the_description(string? start, string? end, string description, string? wantStart, string? wantEnd)
+    {
+        static DateOnly? D(string? s) => s is null ? null : DateOnly.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+        var invoice = new Invoice { InvoiceNumber = "INV1", Lines = { new() { Description = "Work", Quantity = 1.5, Amount = 60, ServiceStart = D(start), ServiceEnd = D(end) } } };
+        var line = StripeLines.Map(invoice).Single();
+        Assert.Equal(description, line.Description);
+        Assert.Equal((D(wantStart), D(wantEnd)), (line.ServiceStart, line.ServiceEnd));
+    }
+
     [Fact]
     public void Nothing_owed_or_under_fifty_cents_is_not_sent()
     {

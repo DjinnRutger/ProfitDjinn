@@ -364,6 +364,9 @@ not `Stripe`, which clashes with Stripe.net; the gateway aliases the SDK as `SN`
   1.5 x $40, not 1 x $60). Only a line with a quantity of 0 or less goes as its flat total. Stripe
   does the multiplying, so the gateway compares each returned amount and adds a "Rounding" item
   for any difference: the total must equal the balance due.
+- **Service dates go as the item's `period`** (2.11.1), not in the description; an end date with no
+  start stays in the description. Stripe prints a period only when start and end differ, so a single
+  date is sent as 12:00 to 13:00 UTC that day (midday keeps the day right in US time zones).
 - **Fees**: payment intent -> latest charge -> balance transaction fee. An unsettled fee is retried
   on later syncs; fees wait (kept in the link's data) while Expenses is off. Vendor "Stripe",
   category `stripe_fee_category_id` or "Interest & Bank Fees". With Banking on and

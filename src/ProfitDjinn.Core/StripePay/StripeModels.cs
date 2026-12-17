@@ -6,8 +6,11 @@ public sealed record StripeCustomerRecord(string Id, string Name, string Email, 
 
 /// <summary>One invoice item, in cents. Negative for credit or payments already received.
 /// With <paramref name="Quantity"/> and <paramref name="UnitCents"/> (always both or neither)
-/// Stripe shows "1.5 x $40.00" in its own columns; without them, one item of the total.</summary>
-public sealed record StripeLine(string Description, long AmountCents, decimal? Quantity = null, decimal? UnitCents = null);
+/// Stripe shows "1.5 x $40.00" in its own columns; without them, one item of the total.
+/// <paramref name="ServiceStart"/> and <paramref name="ServiceEnd"/> (both or neither, the same day
+/// for a single date) become the item's service period.</summary>
+public sealed record StripeLine(string Description, long AmountCents, decimal? Quantity = null, decimal? UnitCents = null,
+    DateOnly? ServiceStart = null, DateOnly? ServiceEnd = null);
 
 /// <summary>Everything needed to create, finalize and (optionally) email one Stripe invoice.</summary>
 /// <param name="IdempotencyBase">Unique per local invoice and send attempt; every create call

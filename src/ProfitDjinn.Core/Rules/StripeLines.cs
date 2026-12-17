@@ -9,6 +9,7 @@ namespace ProfitDjinn.Core.Rules;
 /// - each line goes with its own quantity and unit price (2.11.1; decimals such as 1.5 hours are
 ///   fine). A line whose quantity times price cannot give its total (a quantity of 0 or less) goes
 ///   as one item of the total, with the quantity in the description;
+/// - service dates go as the item's period (Stripe's own date field), not in the description;
 /// - applied account credit and payments already received go as negative items;
 /// - if rounding each line to cents leaves the sum a cent off the balance, a "Rounding" item
 ///   makes up the difference.
@@ -34,9 +35,11 @@ public static class StripeLines
         {
             long cents = Cents(l.Amount);
             if (cents == 0) continue;
-            lines.Add(UnitCents(l, cents) is { } unit
+            var line = UnitCents(l, cents) is { } unit
                 ? new StripeLine(Describe(l, withQuantity: false), cents, (decimal)l.Quantity, unit)
-                : new StripeLine(Describe(l, withQuantity: true), cents));
+                : new StripeLine(Describe(l, withQuantity: true), cents);
+            if (HasPeriod(l)) line = line with { ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd ?? l.ServiceStart };
+            lines.Add(line);
         }
         if (Cents(invoice.CreditApplied) is var credit and > 0)
             lines.Add(new StripeLine("Account credit applied", -credit));
@@ -67,13 +70,17 @@ public static class StripeLines
         return null;
     }
 
+    /// <summary>A Stripe period needs a start, and an end no earlier. Dates that cannot be one
+    /// ("through 09/30/26") stay in the description.</summary>
+    private static bool HasPeriod(InvoiceLine l) => l.ServiceStart is { } start && (l.ServiceEnd ?? start) >= start;
+
     /// <summary>The line's description, with quantity and rate added when Stripe is not given them.</summary>
     private static string Describe(InvoiceLine l, bool withQuantity)
     {
         string text = string.IsNullOrWhiteSpace(l.Description) ? "Item" : l.Description.Trim();
         if (withQuantity && l.Quantity != 1 && l.Quantity != 0)
             text += $" ({PyMath.G(l.Quantity)} x ${PyMath.Money(l.UnitPrice)})";
-        if (l.ServiceText is { } service)
+        if (!HasPeriod(l) && l.ServiceText is { } service)
             text += $", {service}";
         // Stripe allows long descriptions, but keep the hosted page readable.
         return text.Length > 500 ? text[..500] : text;

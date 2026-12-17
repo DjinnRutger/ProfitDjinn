@@ -26,7 +26,7 @@ public sealed class StripeLiveFactAttribute : FactAttribute
 /// creates one test customer and one test invoice in that account (test mode, no real money) and
 /// pays it with Stripe's test card. Never a live key: the test refuses one.
 /// </summary>
-public class StripeLiveTests
+public class StripeLiveTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [StripeLiveFact]
     public void Send_pay_with_the_test_card_and_sync_records_the_payment_and_fee()
@@ -44,7 +44,7 @@ public class StripeLiveTests
         long customer = s.Customers.Create(new CustomerDraft($"ProfitDjinn live test {run}", "", "", "", "", "", "", "live-test@example.com", "", true)).Id;
         s.Stripe.CreateCustomer(customer, despiteSimilar: true);
         long invoice = s.Invoices.Create(new InvoiceDraft(customer, s.Invoices.NextNumber(), DateOnly.FromDateTime(DateTime.Today), "", "", "", false,
-            new[] { new InvoiceLineDraft("Live test, 1.5 hours at $40", 1.5, 60), new InvoiceLineDraft("Parts", 1, 12.34),
+            new[] { new InvoiceLineDraft("Live test, 1.5 hours at $40", 1.5, 60, new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 30)), new InvoiceLineDraft("Parts", 1, 12.34, new DateOnly(2026, 9, 15)),
                 new InvoiceLineDraft("Part-cent line", 1.5, 1.5 * 0.33) })).Id;   // 49.5 cents
 
         s.Stripe.SendInvoice(invoice);
@@ -62,6 +62,10 @@ public class StripeLiveTests
         var labor = sent.Lines.Data.Single(l => l.Description == "Live test, 1.5 hours at $40");
         Assert.Equal(1.5m, labor.QuantityDecimal);
         Assert.Equal(6000, labor.Amount);
+        Assert.Equal((new DateTime(2026, 9, 1), new DateTime(2026, 9, 30)), (labor.Period.Start.Date, labor.Period.End.Date));
+        var parts = sent.Lines.Data.Single(l => l.Description == "Parts");
+        Assert.Equal((new DateTime(2026, 9, 15), new DateTime(2026, 9, 15)), (parts.Period.Start.Date, parts.Period.End.Date));
+        output.WriteLine($"Look at how Stripe prints the dates: {link.Data.Url}");
         var card = stripe.V1.PaymentMethods.Attach("pm_card_visa",
             new SN.PaymentMethodAttachOptions { Customer = s.Stripe.LinkedCustomer(customer)!.StripeId });
         stripe.V1.Invoices.Pay(link.StripeId, new SN.InvoicePayOptions { PaymentMethod = card.Id });
