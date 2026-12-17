@@ -4,8 +4,10 @@ namespace ProfitDjinn.Core.StripePay;
 /// <c>profitdjinn_customer_id</c> metadata ProfitDjinn sets when it links or creates one.</summary>
 public sealed record StripeCustomerRecord(string Id, string Name, string Email, string Phone, DateTime Created, long? TaggedLocalId);
 
-/// <summary>One invoice item, in cents. Negative for credit or payments already received.</summary>
-public sealed record StripeLine(string Description, long AmountCents);
+/// <summary>One invoice item, in cents. Negative for credit or payments already received.
+/// With <paramref name="Quantity"/> and <paramref name="UnitCents"/> (always both or neither)
+/// Stripe shows "1.5 x $40.00" in its own columns; without them, one item of the total.</summary>
+public sealed record StripeLine(string Description, long AmountCents, decimal? Quantity = null, decimal? UnitCents = null);
 
 /// <summary>Everything needed to create, finalize and (optionally) email one Stripe invoice.</summary>
 /// <param name="IdempotencyBase">Unique per local invoice and send attempt; every create call

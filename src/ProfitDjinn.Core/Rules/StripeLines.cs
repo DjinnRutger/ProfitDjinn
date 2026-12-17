@@ -6,8 +6,9 @@ namespace ProfitDjinn.Core.Rules;
 /// <summary>
 /// 2.10. Turns a ProfitDjinn invoice into Stripe invoice items, in cents, so that Stripe asks for
 /// exactly the invoice's balance due:
-/// - each line goes as one item of its total (Stripe quantities are whole numbers; 1.5 hours is
-///   shown in the description instead);
+/// - each line goes with its own quantity and unit price (2.11.1; decimals such as 1.5 hours are
+///   fine). A line whose quantity times price cannot give its total (a quantity of 0 or less) goes
+///   as one item of the total, with the quantity in the description;
 /// - applied account credit and payments already received go as negative items;
 /// - if rounding each line to cents leaves the sum a cent off the balance, a "Rounding" item
 ///   makes up the difference.
@@ -33,7 +34,9 @@ public static class StripeLines
         {
             long cents = Cents(l.Amount);
             if (cents == 0) continue;
-            lines.Add(new StripeLine(Describe(l), cents));
+            lines.Add(UnitCents(l, cents) is { } unit
+                ? new StripeLine(Describe(l, withQuantity: false), cents, (decimal)l.Quantity, unit)
+                : new StripeLine(Describe(l, withQuantity: true), cents));
         }
         if (Cents(invoice.CreditApplied) is var credit and > 0)
             lines.Add(new StripeLine("Account credit applied", -credit));
@@ -45,11 +48,30 @@ public static class StripeLines
         return lines;
     }
 
-    /// <summary>The line's description, with quantity and rate when it is not one of something.</summary>
-    public static string Describe(InvoiceLine l)
+    /// <summary>
+    /// The unit price in cents that, times the quantity, gives the line's total: whole cents when
+    /// they do, otherwise up to four decimals of a cent (100 at $0.125, or $80 split over 3).
+    /// Null when the line has to go as one item of its total.
+    /// </summary>
+    private static decimal? UnitCents(InvoiceLine l, long cents)
+    {
+        // Stripe takes quantities above zero with at most 12 decimals.
+        if (!(l.Quantity > 0 && l.Quantity < 1e9) || Math.Abs(l.UnitPrice) > 1e9) return null;
+        decimal quantity = (decimal)l.Quantity;
+        if (quantity != Math.Round(quantity, 12)) return null;
+        foreach (int decimals in new[] { 0, 4 })
+        {
+            decimal unit = Math.Round((decimal)l.UnitPrice * 100m, decimals);
+            if (unit != 0 && Math.Abs(quantity * unit - cents) <= 0.5m) return unit;
+        }
+        return null;
+    }
+
+    /// <summary>The line's description, with quantity and rate added when Stripe is not given them.</summary>
+    private static string Describe(InvoiceLine l, bool withQuantity)
     {
         string text = string.IsNullOrWhiteSpace(l.Description) ? "Item" : l.Description.Trim();
-        if (l.Quantity != 1 && l.Quantity != 0)
+        if (withQuantity && l.Quantity != 1 && l.Quantity != 0)
             text += $" ({PyMath.G(l.Quantity)} x ${PyMath.Money(l.UnitPrice)})";
         if (l.ServiceText is { } service)
             text += $", {service}";

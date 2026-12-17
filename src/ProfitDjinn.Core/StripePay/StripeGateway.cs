@@ -67,18 +67,34 @@ public sealed class StripeGateway : IStripeGateway
         }, Key(r, "create"));
 
         int n = 0;
+        long difference = 0;
         foreach (var line in r.Lines)
         {
             n++;
+            var item = _client.V1.InvoiceItems.Create(new SN.InvoiceItemCreateOptions
+            {
+                Customer = r.CustomerId,
+                Invoice = invoice.Id,
+                // Stripe takes either the total or quantity and unit price, not both.
+                Amount = line.Quantity is null ? line.AmountCents : null,
+                QuantityDecimal = line.Quantity,
+                UnitAmountDecimal = line.UnitCents,
+                Currency = "usd",
+                Description = line.Description,
+            }, Key(r, $"item-{n}"));
+            difference += line.AmountCents - item.Amount;
+        }
+        // Stripe multiplied quantity by price itself; if it rounded a part-cent the other way, make
+        // it up, so the customer is asked for exactly the balance due.
+        if (difference != 0)
             _client.V1.InvoiceItems.Create(new SN.InvoiceItemCreateOptions
             {
                 Customer = r.CustomerId,
                 Invoice = invoice.Id,
-                Amount = line.AmountCents,
+                Amount = difference,
                 Currency = "usd",
-                Description = line.Description,
-            }, Key(r, $"item-{n}"));
-        }
+                Description = "Rounding",
+            }, Key(r, "item-rounding"));
 
         if (invoice.Status == "draft")
             invoice = _client.V1.Invoices.FinalizeInvoice(invoice.Id, new SN.InvoiceFinalizeOptions { AutoAdvance = false }, Key(r, "finalize"));

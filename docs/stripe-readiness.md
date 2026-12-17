@@ -51,8 +51,8 @@ current API reference when the work starts; it is a design aid, not a spec.
 
 ## Known mismatches to handle in the Stripe phase
 
-- **Quantities.** Stripe invoice item quantities are whole numbers; ProfitDjinn lines can be
-  1.5 hours. Send such a line as quantity 1 with the line's total as the amount.
+- **Quantities.** Stripe takes decimal quantities (`quantity_decimal` with `unit_amount_decimal`),
+  so a line of 1.5 hours at $40 is sent as exactly that (since 2.11.1; before, as 1 x $60).
 - **Money.** Stripe amounts are integer cents. Convert at the boundary with
   `PyMath.Round(x * 100)`; never change how ProfitDjinn stores money (FLOAT dollars, 1.x
   compatible).

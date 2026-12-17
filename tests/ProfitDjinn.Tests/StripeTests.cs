@@ -182,7 +182,8 @@ public class StripeTests
         Assert.Contains("emailed it to board@maplestreet.example", notice.Message);
 
         var sent = e.Fake.Current.Invoices.Single();
-        Assert.Equal(new[] { "Labor (1.5 x $80.00)", "Parts (3 x $10.10)", "Payments received" }, sent.Lines.Select(l => l.Description));
+        Assert.Equal(new[] { "Labor", "Parts", "Payments received" }, sent.Lines.Select(l => l.Description));
+        Assert.Equal(new (decimal?, decimal?)[] { (1.5m, 8000m), (3m, 1010m), (null, null) }, sent.Lines.Select(l => (l.Quantity, l.UnitCents)));
         Assert.Equal(10030, sent.Total);
         Assert.Equal(StripeLines.Cents(e.S.Invoices.Get(inv).BalanceDue), sent.Total);
         Assert.True(sent.Emailed);
@@ -196,6 +197,33 @@ public class StripeTests
         var lines = StripeLines.Map(invoice);
         Assert.Equal(StripeLines.Cents(invoice.BalanceDue), lines.Sum(l => l.AmountCents));
         Assert.Equal("Rounding", lines[^1].Description);
+    }
+
+    [Theory]
+    [InlineData(1.5, 60, 4000.0)]          // 1.5 hours at $40, not 1 at $60
+    [InlineData(1, 12.34, 1234.0)]
+    [InlineData(1.25, 56.9375, 4555.0)]    // $45.55 an hour: the part-cent rounds
+    [InlineData(100, 12.5, 12.5)]          // $0.125 each
+    [InlineData(3, 80, 2666.6667)]         // a total that does not divide evenly
+    [InlineData(2, -20, -1000.0)]          // a discount line
+    public void A_line_goes_to_Stripe_with_its_quantity_and_unit_price(double quantity, double amount, double unitCents)
+    {
+        var invoice = new Invoice { InvoiceNumber = "INV1", Lines = { new() { Description = "Base", Quantity = 1, Amount = 100 }, new() { Description = "Work", Quantity = quantity, Amount = amount } } };
+        var line = StripeLines.Map(invoice)[1];
+        Assert.Equal("Work", line.Description);
+        Assert.Equal((decimal)quantity, line.Quantity);
+        Assert.Equal((decimal)unitCents, line.UnitCents);
+        Assert.Equal(StripeLines.Cents(amount), line.AmountCents);
+        Assert.InRange(line.Quantity!.Value * line.UnitCents!.Value - line.AmountCents, -0.5m, 0.5m);
+    }
+
+    [Theory]
+    [InlineData(0, "Work")]
+    [InlineData(-2, "Work (-2 x $-10.00)")]
+    public void A_line_Stripe_cannot_multiply_goes_as_its_total(double quantity, string description)
+    {
+        var invoice = new Invoice { InvoiceNumber = "INV1", Lines = { new() { Description = "Work", Quantity = quantity, Amount = 20 } } };
+        Assert.Equal(new StripeLine(description, 2000), StripeLines.Map(invoice).Single());
     }
 
     [Fact]

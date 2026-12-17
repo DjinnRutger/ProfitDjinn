@@ -44,16 +44,24 @@ public class StripeLiveTests
         long customer = s.Customers.Create(new CustomerDraft($"ProfitDjinn live test {run}", "", "", "", "", "", "", "live-test@example.com", "", true)).Id;
         s.Stripe.CreateCustomer(customer, despiteSimilar: true);
         long invoice = s.Invoices.Create(new InvoiceDraft(customer, s.Invoices.NextNumber(), DateOnly.FromDateTime(DateTime.Today), "", "", "", false,
-            new[] { new InvoiceLineDraft("Live test, 1.5 hours at $40", 1.5, 60), new InvoiceLineDraft("Parts", 1, 12.34) })).Id;
+            new[] { new InvoiceLineDraft("Live test, 1.5 hours at $40", 1.5, 60), new InvoiceLineDraft("Parts", 1, 12.34),
+                new InvoiceLineDraft("Part-cent line", 1.5, 1.5 * 0.33) })).Id;   // 49.5 cents
 
         s.Stripe.SendInvoice(invoice);
         var link = s.Stripe.InvoiceLink(invoice)!;
         Assert.True(link.IsOpen);
-        Assert.Equal(7234, link.Data.AmountCents);   // 60.00 + 12.34
+        long due = StripeLines.Cents(s.Invoices.Get(invoice).BalanceDue);
+        Assert.Equal(due, link.Data.AmountCents);
         Assert.StartsWith("https://invoice.stripe.com/", link.Data.Url);
 
         // The customer pays: Stripe's test card, attached to the customer first (Stripe requires it).
         var stripe = new SN.StripeClient(key);
+        // 2.11.1: Stripe holds the real quantity and rate, and still asks for exactly the balance.
+        var sent = stripe.V1.Invoices.Get(link.StripeId);
+        Assert.Equal(due, sent.Total);
+        var labor = sent.Lines.Data.Single(l => l.Description == "Live test, 1.5 hours at $40");
+        Assert.Equal(1.5m, labor.QuantityDecimal);
+        Assert.Equal(6000, labor.Amount);
         var card = stripe.V1.PaymentMethods.Attach("pm_card_visa",
             new SN.PaymentMethodAttachOptions { Customer = s.Stripe.LinkedCustomer(customer)!.StripeId });
         stripe.V1.Invoices.Pay(link.StripeId, new SN.InvoicePayOptions { PaymentMethod = card.Id });
@@ -71,7 +79,7 @@ public class StripeLiveTests
 
         var inv = s.Invoices.Get(invoice);
         Assert.True(inv.Paid);
-        Assert.Equal(72.34, inv.Payments.Single().Amount);
+        Assert.Equal(due / 100.0, inv.Payments.Single().Amount);
         Assert.Equal("stripe", inv.Payments.Single().Method);
         Assert.Equal(1, fees);
         double fee = s.Database.Run(db => db.ExecuteScalar<double>("SELECT amount FROM expenses"));
