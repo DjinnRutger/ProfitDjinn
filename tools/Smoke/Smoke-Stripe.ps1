@@ -243,6 +243,24 @@ open(p, "w").write(json.dumps(s, indent=2))
     Click "Sync with Stripe"
     Wait-Like "*was edited in Stripe: its lines were copied here (now `$75.00*" -seconds 15 | Out-Null
   }
+  Step "the invoice card's Sync records a payment on the revised invoice (2.12)" {
+    $pay = @"
+import json, sys
+p = sys.argv[1]; s = json.load(open(p))
+i = [i for i in s["Invoices"] if i["Id"] == "in_smokerev"][0]
+i["Payments"].append({"Id": "inpay_smoke2", "Amount": 7500, "PaidAt": "2026-12-05T15:00:00Z", "PaymentIntent": "pi_smoke2", "Fee": 248})
+i["Status"] = "paid"
+open(p, "w").write(json.dumps(s, indent=2))
+"@
+    Run-Python $pay 'pay2.py' $fake
+    if ($LASTEXITCODE -ne 0) { throw "Could not pay in the pretend Stripe." }
+    Click "Customers"
+    Invoke-Link "Smoke Plumbng"
+    Invoke-Link "INV1002"
+    Click "Sync with Stripe"      # the Online Payment card's Sync (accessible name)
+    Wait-Like "1 Stripe payment recorded:*" -seconds 15 | Out-Null
+    Wait-For "Paid in Stripe" | Out-Null
+  }
   Step "New Customer with Add Customer to Stripe creates them in Stripe (2.12)" {
     Click "Customers"
     Click "New Customer"
@@ -295,23 +313,23 @@ c = sqlite3.connect(sys.argv[1])
 s = json.load(open(sys.argv[2]))
 problems = []
 pays = c.execute("select amount, method from payments").fetchall()
-if pays != [(120.0, "stripe")]: problems.append(f"payments: {pays}")
+if pays != [(120.0, "stripe"), (75.0, "stripe")]: problems.append(f"payments: {pays}")
 paid = c.execute("select paid from invoices order by id").fetchall()
-if paid != [(1,), (0,)]: problems.append(f"invoices paid: {paid}")
+if paid != [(1,), (1,)]: problems.append(f"invoices paid: {paid}")
 auto = c.execute("select count(*) from stripe_auto_send").fetchone()[0]
 if auto != 1: problems.append(f"auto-send rows: {auto}")
-fee = c.execute("select e.amount, v.name from expenses e join vendors v on v.id = e.vendor_id").fetchall()
-if fee != [(3.78, "Stripe")]: problems.append(f"fee expense: {fee}")
-fee_paid = c.execute("select sum(amount) from expense_payments").fetchone()[0]
-if fee_paid != 3.78: problems.append(f"fee expense paid: {fee_paid}")
+fee = c.execute("select e.amount, v.name from expenses e join vendors v on v.id = e.vendor_id order by e.id").fetchall()
+if fee != [(3.78, "Stripe"), (2.48, "Stripe")]: problems.append(f"fee expense: {fee}")
+fee_paid = c.execute("select round(sum(amount), 2) from expense_payments").fetchone()[0]
+if fee_paid != 6.26: problems.append(f"fee expense paid: {fee_paid}")
 links = sorted(c.execute("select entity, external_id from external_links where local_id is not null").fetchall())
-if [e for e, _ in links] != ["customer", "customer", "customer", "invoice", "invoice", "payment"]: problems.append(f"links: {links}")
+if [e for e, _ in links] != ["customer", "customer", "customer", "invoice", "invoice", "payment", "payment"]: problems.append(f"links: {links}")
 if ("customer", "cus_seedplumb") not in links: problems.append(f"customer linked to {links}")
 if ("customer", "cus_seedbakery") not in links: problems.append(f"Zed Bakery Inc not linked to the existing Stripe customer: {links}")
 # 2.12: exactly one Stripe customer created, from New Customer; the similar one was linked, not duplicated.
 if [x["Name"] for x in s["Customers"]] != ["Smoke Plumbing, LLC", "Zed Bakery", "Smoke Electric Co"]: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
 if s["Calls"].count("create-customer") != 1: problems.append(f"create-customer calls: {s['Calls'].count('create-customer')}")
-if [i["Status"] for i in s["Invoices"]] != ["paid", "void", "open"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
+if [i["Status"] for i in s["Invoices"]] != ["paid", "void", "paid"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
 # 2.12: the recurring invoice follows its Dashboard revision: linked to it, its line now $75.
 rev = c.execute("select l.external_id, (select sum(amount) from invoice_lines where invoice_id = l.local_id) from external_links l where l.entity = 'invoice' and l.local_id = 2").fetchall()
 if rev != [("in_smokerev", 75.0)]: problems.append(f"revised invoice: {rev}")

@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using ProfitDjinn.App.Infrastructure;
 using ProfitDjinn.App.Shell;
@@ -304,15 +305,21 @@ public static class StripeUi
             badge = Ui.Badge("Waiting in Stripe", "info");
             body.Children.Add(Ui.Muted($"Stripe invoice {link.Data.Number ?? link.StripeId} for {Ui.Money(link.Data.AmountCents / 100.0)}" +
                 (link.Data.Emailed ? ", emailed by Stripe." : "."), 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+            var buttons = new List<Button>();
             if (link.Data.Url is { } url)
             {
                 body.Children.Add(Ui.Text(url, "Body", 12).Also(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.ToolTip = url; t.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont"); }).Margin(0, 8, 0, 8));
-                body.Children.Add(Ui.Row(8,
-                    Ui.Button("Copy Link", "Btn.OutlinePrimary", "clipboard", () => { Clipboard.SetText(url); shell.ShowNotice(Notice.Info("Payment link copied.")); }, small: true),
-                    Ui.Button("Open", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(url), small: true)));
+                buttons.Add(Ui.Button("Open", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(url), small: true));
+                buttons.Add(Named(Ui.Button("Copy", "Btn.OutlinePrimary", "clipboard", () => { Clipboard.SetText(url); shell.ShowNotice(Notice.Info("Payment link copied.")); }, small: true), "Copy Link",
+                    "Copy the payment link to paste into an email or text."));
             }
-            body.Children.Add(Ui.Button("Void in Stripe", "Btn.OutlineDanger", "x-octagon", () => _ = VoidAsync(shell, inv.Id), small: true)
-                .Also(b => b.HorizontalAlignment = HorizontalAlignment.Left).Margin(0, 12, 0, 0));
+            // 2.12 (review request 7): one row. The card is too narrow for the long labels, so the
+            // short ones show and the full name is the tooltip and accessible name.
+            buttons.Add(Named(Ui.Button("Sync", "Btn.OutlineSecondary", "arrow-repeat", () => _ = SyncInvoiceAsync(shell, inv.Id), small: true), "Sync with Stripe",
+                "Read this invoice's payments and any edit made in the Stripe Dashboard."));
+            buttons.Add(Named(Ui.Button("Void", "Btn.OutlineDanger", "x-octagon", () => _ = VoidAsync(shell, inv.Id), small: true), "Void in Stripe",
+                "Void the Stripe copy so the customer can no longer pay it online."));
+            body.Children.Add(ButtonRow(buttons));
         }
         else if (link is { Data.Status: "paid" })
         {
@@ -340,6 +347,36 @@ public static class StripeUi
                 body.Children.Add(Ui.Muted(inv.Paid ? "Paid; nothing to collect online." : "Less than $0.50 is due, which Stripe can't collect.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
         }
         return Ui.Card(body, "Online Payment", "credit-card", headerRight: badge);
+    }
+
+    /// <summary>
+    /// 2.12. Buttons in one row, 8px apart like the other button rows. On a narrow window or a large
+    /// text size they wrap to a second row rather than being cut off.
+    /// </summary>
+    private static FrameworkElement ButtonRow(IEnumerable<Button> buttons)
+    {
+        var row = new WrapPanel { Margin = new Thickness(0, 0, 0, -8) };
+        foreach (var b in buttons) row.Children.Add(b.Margin(0, 0, 8, 8));
+        return row;
+    }
+
+    /// <summary>A button whose label is shortened: the full name is its tooltip and accessible name.</summary>
+    private static Button Named(Button b, string name, string help)
+    {
+        b.ToolTip = $"{name}: {help}";
+        AutomationProperties.SetName(b, name);
+        return b;
+    }
+
+    /// <summary>2.12 (review request 7): syncs one invoice from its Online Payment card.</summary>
+    public static async Task SyncInvoiceAsync(MainWindow shell, long invoiceId)
+    {
+        var store = shell.Store;
+        string number = store.Invoices.Get(invoiceId).InvoiceNumber;
+        var result = await Run(shell, () => store.Stripe.Sync(new[] { invoiceId }));
+        if (result is null) return;
+        if (result.WasBusy) { shell.ShowNotice(result.Summary()!); return; }
+        shell.Reload(result.Summary() ?? Notice.Info($"Stripe is up to date for invoice {number}: no new payments or changes."));
     }
 
     /// <summary>The payment page to print on the invoice: the stored link while it is open in Stripe.</summary>
@@ -375,14 +412,16 @@ public static class StripeUi
         if (differs.Count > 0)
             body.Children.Add(Ui.Text(string.Join("; ", differs) + ". Stripe bills what Stripe has; change it in the Stripe Dashboard if needed.", "Muted", 12.8)
                 .Also(t => t.TextWrapping = TextWrapping.Wrap).WithResource(TextBlock.ForegroundProperty, "Warning").Margin(0, 8, 0, 0));
-        body.Children.Add(Ui.Row(8,
+        body.Children.Add(ButtonRow(new[]
+        {
             Ui.Button("Open in Stripe", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(DashboardUrl(link.StripeId, link.Data.Livemode)), small: true),
             Ui.Button("Unlink", "Btn.OutlineDanger", "x-lg", async () =>
             {
                 if (!await shell.Confirm($"Unlink {c.Name} from Stripe customer {link.Data.Name}? Nothing changes in Stripe.", "Unlink", danger: true)) return;
                 try { shell.Reload(store.Stripe.UnlinkCustomer(c.Id)); }
                 catch (UserFacingException ex) { shell.ShowError(ex.Message); }
-            }, small: true)).Margin(0, 12, 0, 0));
+            }, small: true),
+        }).Margin(0, 12, 0, -8));   // -8: the row's own last-line spacing
         return Ui.Card(body, "Stripe", "credit-card", headerRight: Ui.Badge("Linked", "success"));
     }
 }
