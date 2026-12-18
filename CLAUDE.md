@@ -34,7 +34,7 @@ setting values forward. Keep it: existing databases depend on it.
     `Table` (Bootstrap table look), `LineBuilder`, `SuggestBox`, `BarChart`, `DoughnutChart`.
   - `Themes/`: `Theme.Light/Dark/Terminal.xaml` (same keys each) and `Controls.xaml`.
     `ThemeManager` swaps them and derives the brand brushes from `primary_color`.
-- `tests/ProfitDjinn.Tests`: xUnit, 272 tests including the parity tests (2.13).
+- `tests/ProfitDjinn.Tests`: xUnit, 284 tests including the parity tests (2.14).
 - `docs/port-spec.md` (behaviour) and `docs/design-spec.md` (look). "Fixed in 2.0" in the
   port spec lists every 1.x bug deliberately not copied. Read them before changing a screen.
 
@@ -330,7 +330,7 @@ Expenses or behind **Bank accounts** (Settings > Features, `banking_enabled`, of
   months up to today (`ReportService.TopCustomers`), whatever year is selected. The doughnut still
   follows the selected period.
 - Smoke: `tools/Smoke/Smoke-PurchaseOrders.ps1`. `ParityTests` counts the settings rows a 1.x
-  database gains (24 since 2.9).
+  database gains (24 since 2.9, 25 since 2.14).
 
 ## 2.10: Stripe pay-online links
 
@@ -475,6 +475,42 @@ A recurring invoice with **Require approval** (`recurring_invoices.require_appro
   separately, drafts still waiting from earlier days. No settings row added (ParityTests stays 24).
 - Smoke: `tools/Smoke/Smoke-Approval.ps1`. Card titles are not UI Automation names: wait on a
   button or a TextBlock instead.
+
+## 2.14: meters and metered recurring lines (review request 10, part 2)
+
+`meters_enabled` (Settings > Features, off by default; routes through `Routes.Mtr(...)`). Tables
+`customer_meters` and `meter_periods` (unique `(meter_id, period)`), plus the guarded column
+`recurring_invoice_lines.meter_id` (NULL = a fixed line). No 1.x table touched. Code:
+`Services/MeterService.cs`, `Model/Meter.cs`, `Rules/MeterMonth.cs`, `Pages/MeterPages.cs`.
+
+- **A period is a calendar month** (`yyyy-MM`). A meter bills `current` (the invoice's own month)
+  or `previous` (`MeterMonth.For`). No `meter_periods` row, or a row with NULL overrides, means the
+  defaults: that is how every month starts at the defaults with nothing to reset.
+- **Billed values are a snapshot.** `ClaimForInvoice` writes `billed_quantity`/`billed_amount` and
+  `invoice_id`; from then on `ValueOf` returns the snapshot and `SetMonth` refuses, so a meter edit
+  never changes an issued invoice. The claim only takes a row with no `invoice_id` (and no other
+  draft's `pending_id`): a month is never billed twice.
+- **Building an invoice** (`RecurringInvoiceService.Build`): a metered line takes the month's values
+  and its `{month}`/service dates follow the meter's month, not the invoice date. Left off: $0,
+  meter off, month already billed or waiting on a draft (`LeftOff` says why, except for $0). If every
+  line is left off, no invoice is made but the date is used up (`UseUp`, run row `invoice_id` NULL).
+  So a NULL run row can also mean "nothing to bill".
+- **Pending drafts** keep $0 metered lines and follow meter edits (`LoadPending` resolves through
+  `ValueIn`) until approved, unless edited in the queue (`Edited`, decided by `SameAsShown`, which
+  allows the form's 2-decimal price rounding). `Approve` leaves $0 metered lines off and claims with
+  `pendingId`. Cancel and line removal release the month (`ReleasePending`, `ReleaseMonth`).
+- **Totals** (MRR/ARR, Each Invoice, Upcoming) count a metered line at the meter's defaults; Upcoming
+  resolves the actual month.
+- **Rules** (`CheckMetered`): monthly schedules only; each meter on one line and on one schedule;
+  only the schedule customer's own meters. Meters off while metered lines exist: they keep billing.
+- **Cleanup:** invoice delete and customer delete call `MeterService.ForgetInvoices` (clears the
+  claim and snapshot, so the month can be billed again); customer delete removes meters; item
+  delete clears `service_item_id`. New delete paths must do the same.
+- Items is held on while Meters is on (`ItemService.Enabled`, the Vendors pattern in Settings).
+- `LineBuilder.Metered` opts a form into metered rows (caption; locked on the schedule form,
+  unlocked in the pending form). Other forms never set it. Meter prices show up to 4 decimals
+  (`MeterUi.Price`) so $0.035 is not rounded in a form and saved back changed.
+- Smoke: `tools/Smoke/Smoke-Meters.ps1`. `MeterTests` covers the billing rules.
 
 ## 1.x reference (Flask, in legacy/)
 
