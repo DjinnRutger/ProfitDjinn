@@ -243,12 +243,31 @@ open(p, "w").write(json.dumps(s, indent=2))
     Click "Sync with Stripe"
     Wait-Like "*was edited in Stripe: its lines were copied here (now `$75.00*" -seconds 15 | Out-Null
   }
-  Step "the invoice card's Sync records a payment on the revised invoice (2.12)" {
+  Step "a line changed here is sent to Stripe from the invoice card, after a confirm (2.12)" {
+    Click "Customers"
+    Invoke-Link "Smoke Plumbng"
+    Invoke-Link "INV1002"
+    Click "Edit"
+    Wait-For "Save Invoice" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Start-Sleep -Milliseconds 500
+    Type-Into "0.00" "90"
+    Click "Save Invoice"
+    Wait-Like "Invoice INV1002 updated. Stripe still asks for the old amount*" | Out-Null
+    Wait-For "Changed here" | Out-Null
+    Click "Sync with Stripe"      # the Online Payment card's Sync (accessible name)
+    Wait-Like "Voids the Stripe invoice and sends a new one; Stripe emails the customer a new link.*" -seconds 15 | Out-Null
+    Click "Void and Send"
+    Wait-Like "The old Stripe copy (*) was voided. Invoice INV1002 sent with Stripe for `$90.00*" -seconds 15 | Out-Null
+    Wait-For "Waiting in Stripe" | Out-Null
+  }
+  Step "the invoice card's Sync records a payment on the new Stripe invoice (2.12)" {
     $pay = @"
 import json, sys
 p = sys.argv[1]; s = json.load(open(p))
-i = [i for i in s["Invoices"] if i["Id"] == "in_smokerev"][0]
-i["Payments"].append({"Id": "inpay_smoke2", "Amount": 7500, "PaidAt": "2026-12-05T15:00:00Z", "PaymentIntent": "pi_smoke2", "Fee": 248})
+i = [i for i in s["Invoices"] if i["Status"] == "open"]
+assert len(i) == 1, i
+i = i[0]
+i["Payments"].append({"Id": "inpay_smoke2", "Amount": 9000, "PaidAt": "2026-12-05T15:00:00Z", "PaymentIntent": "pi_smoke2", "Fee": 248})
 i["Status"] = "paid"
 open(p, "w").write(json.dumps(s, indent=2))
 "@
@@ -328,7 +347,7 @@ c = sqlite3.connect(sys.argv[1])
 s = json.load(open(sys.argv[2]))
 problems = []
 pays = c.execute("select amount, method from payments").fetchall()
-if pays != [(120.0, "stripe"), (75.0, "stripe")]: problems.append(f"payments: {pays}")
+if pays != [(120.0, "stripe"), (90.0, "stripe")]: problems.append(f"payments: {pays}")
 paid = c.execute("select paid from invoices order by id").fetchall()
 if paid != [(1,), (1,)]: problems.append(f"invoices paid: {paid}")
 auto = c.execute("select count(*) from stripe_auto_send").fetchone()[0]
@@ -344,11 +363,13 @@ if ("customer", "cus_seedbakery") not in links: problems.append(f"Zed Bakery Inc
 # 2.12: exactly one Stripe customer created, from New Customer; the similar one was linked, not duplicated.
 if [x["Name"] for x in s["Customers"]] != ["Smoke Plumbing, LLC", "Zed Bakery", "Smoke Electric Co"]: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
 if s["Calls"].count("create-customer") != 1: problems.append(f"create-customer calls: {s['Calls'].count('create-customer')}")
-if [i["Status"] for i in s["Invoices"]] != ["paid", "void", "paid"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
-# 2.12: the recurring invoice follows its Dashboard revision: linked to it, its line now $75.
+if [i["Status"] for i in s["Invoices"]] != ["paid", "void", "void", "paid"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
+# 2.12: the recurring invoice followed its Dashboard revision ($75), was changed here to $90 and sent
+# again: the revision voided by ProfitDjinn (the only void), the new copy linked and paid.
 rev = c.execute("select l.external_id, (select sum(amount) from invoice_lines where invoice_id = l.local_id) from external_links l where l.entity = 'invoice' and l.local_id = 2").fetchall()
-if rev != [("in_smokerev", 75.0)]: problems.append(f"revised invoice: {rev}")
-if "void" in s["Calls"] or s["Calls"].count("create-invoice") != 2: problems.append(f"a sync voided or created invoices: {s['Calls']}")
+if rev != [(s["Invoices"][3]["Id"], 90.0)]: problems.append(f"invoice 2's link: {rev}")
+if s["Invoices"][2]["Id"] != "in_smokerev": problems.append(f"Stripe invoices: {[i['Id'] for i in s['Invoices']]}")
+if s["Calls"].count("void") != 1 or s["Calls"].count("create-invoice") != 3: problems.append(f"voids / creates: {s['Calls']}")
 if any(k in open(sys.argv[1], "rb").read().decode("latin-1") for k in ["rk_test_51Smoke"]): problems.append("the key is in the database")
 print("; ".join(problems) if problems else "OK")
 sys.exit(1 if problems else 0)

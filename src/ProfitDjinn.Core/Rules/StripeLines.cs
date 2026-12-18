@@ -91,9 +91,11 @@ public static class StripeLines
     /// </summary>
     public static List<InvoiceLineDraft> FromStripe(Invoice invoice, IReadOnlyList<StripeLine> stripeItems, out bool unchanged)
     {
-        var items = stripeItems.Where(i => !IsOurs(i)).ToList();
-        if (items.Count > 0 && items[^1].Description == RoundingText && (items[^1].Quantity ?? 1m) == 1m)
-            items.RemoveAt(items.Count - 1);
+        // Map and the gateway can each add one rounding item, after everything else (part-cent invoices).
+        var raw = stripeItems.ToList();
+        while (raw.Count > 0 && raw[^1].Description == RoundingText && (raw[^1].Quantity ?? 1m) == 1m)
+            raw.RemoveAt(raw.Count - 1);
+        var items = raw.Where(i => !IsOurs(i)).ToList();
         var ours = ItemLines(invoice);
         var used = new bool[ours.Count];
         unchanged = items.Count == ours.Count;

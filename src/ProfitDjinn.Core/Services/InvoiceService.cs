@@ -130,10 +130,12 @@ public sealed class InvoiceService
         {
             var invoice = Loader.Invoice(db, id, tx) ?? throw NotFound();
             EnsureUniqueNumber(db, tx, number, draft.InvoiceNumber, exceptId: id);
-            // 2.10: a Stripe copy cannot change once sent. Number, date, terms, notes and the paid
-            // box may; lines and customer may not, while it is open in Stripe.
-            if (draft.CustomerId != invoice.CustomerId || !SameLines(invoice.Lines, draft.Lines))
-                StripeLinks.RequireNotOpen(db, tx, id, invoice.InvoiceNumber, "have its lines or customer changed");
+            // 2.10: a Stripe copy cannot change once sent. 2.12: its lines may change here; the
+            // Stripe copy is then marked changed, and a Sync with Stripe (by hand, after a confirm)
+            // voids it and sends the new version. The customer still may not change while it is open.
+            if (draft.CustomerId != invoice.CustomerId)
+                StripeLinks.RequireNotOpen(db, tx, id, invoice.InvoiceNumber, "have its customer changed");
+            bool linesChanged = !SameLines(invoice.Lines, draft.Lines);
 
             long newCustomer = draft.CustomerId!.Value;
             // The current customer is allowed even if made inactive since (fixed in 2.0).
@@ -164,6 +166,8 @@ public sealed class InvoiceService
             if (!draft.Paid) invoice.RecalcPaidStatus(_today());
 
             SaveHeader(db, tx, invoice);
+            if (linesChanged && StripeLinks.MarkChangedHere(db, tx, id))
+                return Notice.Warning($"Invoice {number} updated. Stripe still asks for the old amount: use Sync with Stripe on the invoice to void the Stripe copy and send this version.");
             return Notice.Success($"Invoice {number} updated.");
         });
     }

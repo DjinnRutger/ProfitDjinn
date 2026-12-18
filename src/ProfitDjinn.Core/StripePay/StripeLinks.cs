@@ -107,6 +107,18 @@ internal static class StripeLinks
                 "you can send it again afterwards.");
     }
 
+    /// <summary>
+    /// 2.12. The invoice's lines were changed while it is open in Stripe: Stripe still asks for the
+    /// old ones until a Sync with Stripe sends the new version. True when there was an open copy.
+    /// </summary>
+    public static bool MarkChangedHere(SqliteConnection db, SqliteTransaction tx, long invoiceId)
+    {
+        if (InvoiceLink(db, tx, invoiceId) is not { IsOpen: true } link) return false;
+        var row = ByLocal(db, tx, Invoice, invoiceId)!;
+        Save(db, tx, row.Id, link.Data with { ChangedHere = true });
+        return true;
+    }
+
     // ------------------------------------------------------------------ clean-up (call before the rows go)
 
     /// <summary>Invoices about to be deleted: their links go (ids are reused after a delete), and the

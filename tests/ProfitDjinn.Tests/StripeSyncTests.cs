@@ -135,6 +135,26 @@ public class StripeSyncTests
     }
 
     [Fact]
+    public void A_discount_added_in_stripe_is_paid_and_the_rest_stays_due_here()
+    {
+        var e = Open();
+        long id = Sent(e, Linked(e), new InvoiceLineDraft("Lawn care", 1, 150));
+        string original = StripeIdOf(e, id);
+        var rev = e.Fake.Revise(original, SentLines(e, original), adjustmentCents: -1000);
+
+        Assert.Contains("Stripe now asks for $140.00 and ProfitDjinn for $150.00", Assert.Single(e.S.Stripe.Sync().Problems));
+        e.Fake.Pay(rev.Id);
+        var paid = e.S.Stripe.Sync();
+
+        // Smaller than the balance: recorded all the same (the partial-payment rule is for hand payments).
+        Assert.Equal(140.0, Assert.Single(paid.Payments).Amount);
+        var inv = e.S.Invoices.Get(id);
+        Assert.False(inv.Paid);
+        Assert.Equal(10.0, inv.BalanceDue);
+        Assert.Equal("paid", e.S.Stripe.InvoiceLink(id)!.Data.Status);
+    }
+
+    [Fact]
     public void An_invoice_revised_before_this_version_is_found_once()
     {
         var e = Open();
@@ -222,12 +242,119 @@ public class StripeSyncTests
             new("Rounding", 300, 1m, 300m),              // not last: someone's real line
             new("Payments received", -5000, 1m, -5000m),
             new("Account credit applied", -1000, 1m, -1000m),
-            new("Rounding", 1, 1m, 1m),                  // last: ours
+            new("Rounding", 1, 1m, 1m),                  // last two: ours (Map's and the gateway's)
+            new("Rounding", -1, 1m, -1m),
         };
         var lines = StripeLines.FromStripe(inv, items, out bool unchanged);
         Assert.False(unchanged);
         Assert.Equal(new[] { "Lawn care", "Payments received", "Rounding" }, lines.Select(l => l.Description));
         Assert.Equal(25.0, lines[1].Amount);
         Assert.Equal(3.0, lines[2].Amount);
+    }
+    // ------------------------------------------------------------------ 2.12: changed here, then pushed
+
+    private static Notice ChangeLines(Env e, long id, params InvoiceLineDraft[] lines)
+    {
+        var i = e.S.Invoices.Get(id);
+        return e.S.Invoices.Update(id, new InvoiceDraft(i.CustomerId, i.InvoiceNumber, i.Date, i.Notes ?? "", i.Term1 ?? "", i.Term2 ?? "", false, lines));
+    }
+
+    [Fact]
+    public void A_background_sync_reports_a_change_made_here_and_never_voids_or_sends()
+    {
+        var e = Open();
+        long id = Sent(e, Linked(e), new InvoiceLineDraft("Lawn care", 1, 150));
+        ChangeLines(e, id, new InvoiceLineDraft("Lawn care", 1, 150), new InvoiceLineDraft("Edging", 1, 25));
+        int creates = Calls(e, "create-invoice");
+
+        var result = e.S.Stripe.Sync();
+
+        var changed = Assert.Single(result.ChangedHere);
+        Assert.Equal((id, 150.0, 175.0), (changed.Id, changed.StripeAmount, changed.Due));
+        Assert.Contains("1 invoice changed here, not yet updated in Stripe", result.Summary()!.Message);
+        Assert.Equal(0, Calls(e, "void"));
+        Assert.Equal(creates, Calls(e, "create-invoice"));
+        Assert.Equal("open", e.Fake.Current.Invoices.Single().Status);
+    }
+
+    [Fact]
+    public void Pushing_voids_the_old_stripe_copy_and_sends_the_new_lines()
+    {
+        var e = Open();
+        long id = Sent(e, Linked(e), new InvoiceLineDraft("Lawn care", 1, 150));
+        string old = StripeIdOf(e, id);
+        ChangeLines(e, id, new InvoiceLineDraft("Lawn care", 1, 150), new InvoiceLineDraft("Edging", 1, 25));
+
+        var notice = e.S.Stripe.PushChanges(id);
+
+        Assert.Equal(NoticeKind.Success, notice.Kind);
+        Assert.Contains("was voided", notice.Message);
+        var stripe = e.Fake.Current.Invoices;
+        Assert.Equal(new[] { "void", "open" }, stripe.Select(x => x.Status));
+        Assert.Equal(17500, stripe[1].Total);
+        var link = e.S.Stripe.InvoiceLink(id)!;
+        Assert.NotEqual(old, link.StripeId);
+        Assert.Equal(stripe[1].Id, link.StripeId);
+        Assert.False(link.Data.ChangedHere);
+        Assert.NotNull(e.S.Stripe.PaymentUrl(id));
+        Assert.Empty(e.S.Stripe.Sync().ChangedHere);
+        // Nothing left to push.
+        Assert.Throws<UserFacingException>(() => e.S.Stripe.PushChanges(id));
+    }
+
+    [Fact]
+    public void Paid_in_stripe_before_the_push_is_recorded_and_not_sent_again()
+    {
+        var e = Open();
+        long id = Sent(e, Linked(e), new InvoiceLineDraft("Lawn care", 1, 150));
+        ChangeLines(e, id, new InvoiceLineDraft("Lawn care", 1, 150), new InvoiceLineDraft("Edging", 1, 25));
+        e.Fake.Pay(StripeIdOf(e, id));
+        int creates = Calls(e, "create-invoice");
+
+        var notice = e.S.Stripe.PushChanges(id);
+
+        Assert.Equal(NoticeKind.Warning, notice.Kind);
+        Assert.Contains("paid in Stripe before the change was sent: $150.00 recorded", notice.Message);
+        Assert.Contains("$25.00 is still due here", notice.Message);
+        Assert.Equal(0, Calls(e, "void"));
+        Assert.Equal(creates, Calls(e, "create-invoice"));
+        Assert.Equal(25.0, e.S.Invoices.Get(id).BalanceDue);
+        // The rest can be sent on its own.
+        e.S.Stripe.SendInvoice(id);
+        Assert.Equal(2500, e.Fake.Current.Invoices[^1].Total);
+    }
+
+    [Fact]
+    public void A_send_that_would_be_refused_is_refused_before_anything_is_voided()
+    {
+        var e = Open();
+        long id = Sent(e, Linked(e), new InvoiceLineDraft("Lawn care", 1, 150));
+        ChangeLines(e, id, new InvoiceLineDraft("Lawn care", 1, 0.40));
+
+        Assert.Contains("less than $0.50", Assert.Throws<UserFacingException>(() => e.S.Stripe.PushChanges(id)).Message);
+        Assert.Equal(0, Calls(e, "void"));
+        Assert.Equal("open", e.Fake.Current.Invoices.Single().Status);
+        Assert.True(e.S.Stripe.InvoiceLink(id)!.Data.ChangedHere);
+    }
+
+    [Fact]
+    public void An_invoice_edited_on_both_sides_keeps_its_lines_and_is_not_offered_for_sending()
+    {
+        var e = Open();
+        long id = Sent(e, Linked(e), new InvoiceLineDraft("Lawn care", 1, 150));
+        string original = StripeIdOf(e, id);
+        ChangeLines(e, id, new InvoiceLineDraft("Lawn care", 1, 160));
+        var rev = e.Fake.Revise(original, new[] { new StripeLine("Lawn care", 17000, 1m, 17000m) });
+
+        var result = e.S.Stripe.Sync();
+
+        Assert.Contains("edited both here and in Stripe", Assert.Single(result.Problems));
+        Assert.Empty(result.ChangedHere);
+        Assert.Equal(160.0, e.S.Invoices.Get(id).Total);
+        var link = e.S.Stripe.InvoiceLink(id)!;
+        Assert.Equal(rev.Id, link.StripeId);
+        Assert.True(link.Data.ChangedHere);
+        // Once compared, the user can send this version from the card (a later sync offers it).
+        Assert.Single(e.S.Stripe.Sync().ChangedHere);
     }
 }

@@ -210,7 +210,7 @@ public static class StripeUi
                 Ui.Text(link.Data.Name.Length > 0 ? link.Data.Name : "(no name)", "Strong", 14.4),
                 Ui.Muted(string.Join("  ·  ", new[] { link.Data.Email, link.StripeId }.Where(x => x.Length > 0)), 12.8))),
             Ui.Muted(to, 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap),
-            Ui.Muted("Once sent, its lines can't be changed until you void it in Stripe. Payments made online come in with Sync with Stripe.", 13.6)
+            Ui.Muted("If you change its lines after sending, Sync with Stripe on the invoice sends the new version (Stripe emails a new link). Payments made online come in with Sync with Stripe.", 13.6)
                 .Also(t => t.TextWrapping = TextWrapping.Wrap));
         if (!await shell.OpenDialog("Send with Stripe", "send", body, "Send", () => true, primaryGlyph: "send", maxWidth: 520)) return;
 
@@ -240,7 +240,9 @@ public static class StripeUi
     /// to show new payments: only the Invoices list asks for it, because a background reload would
     /// throw away whatever is being typed on a form.
     /// </summary>
-    public static async Task SyncAsync(MainWindow shell, bool byUser, bool reloadPage = false)
+    /// <param name="offerPush">2.12: invoices changed here are offered for sending again (after a
+    /// confirm). Only the Sync with Stripe buttons on Invoices, an invoice and a customer do this.</param>
+    public static async Task SyncAsync(MainWindow shell, bool byUser, bool reloadPage = false, bool offerPush = false)
     {
         if (!shell.Store.Stripe.Enabled) return;
         StripeSyncResult result;
@@ -271,6 +273,12 @@ public static class StripeUi
             return;
         }
         _lastBackgroundProblem = null;
+        if (offerPush && await OfferPushAsync(shell, result) is { } pushed)
+        {
+            notice = Combine(result with { ChangedHere = Array.Empty<ChangedInvoice>() }, pushed);
+            if (reloadPage) shell.Reload(notice); else shell.ShowNotice(notice);
+            return;
+        }
         if (notice is null)
         {
             shell.ShowNotice(Notice.Info("Stripe is up to date: no new payments or changes."));
@@ -278,6 +286,37 @@ public static class StripeUi
         }
         if (moneyIn && reloadPage) shell.Reload(notice);
         else shell.ShowNotice(notice);
+    }
+
+    /// <summary>
+    /// 2.12. After a sync started by a button: invoices changed here since they were sent are named,
+    /// with what Stripe asks and what they are now, and sent again only if the user agrees. Null when
+    /// there were none or the user said no.
+    /// </summary>
+    private static async Task<Notice?> OfferPushAsync(MainWindow shell, StripeSyncResult result)
+    {
+        if (result.ChangedHere.Count == 0) return null;
+        string which = string.Join("\n", result.ChangedHere.Select(c => $"  {c.Number}: Stripe asks {Ui.Money(c.StripeAmount)}, now {Ui.Money(c.Due)}"));
+        string these = result.ChangedHere.Count == 1 ? "This invoice was" : "These invoices were";
+        if (!await shell.Confirm(
+                $"Voids the Stripe invoice and sends a new one; Stripe emails the customer a new link.\n\n{these} changed here after being sent:\n{which}",
+                result.ChangedHere.Count == 1 ? "Void and Send" : $"Void and Send {result.ChangedHere.Count}", title: "Update in Stripe")) return null;
+        var said = new List<Notice>();
+        foreach (var c in result.ChangedHere)
+        {
+            try { said.Add(await Task.Run(() => shell.Store.Stripe.PushChanges(c.Id))); }
+            catch (UserFacingException ex) { said.Add(Notice.Warning($"Invoice {c.Number}: {ex.Message}")); }
+        }
+        return new Notice(string.Join(" ", said.Select(n => n.Message)),
+            said.Any(n => n.Kind == NoticeKind.Warning) ? NoticeKind.Warning : NoticeKind.Success);
+    }
+
+    /// <summary>The sync's own summary followed by what sending again did.</summary>
+    private static Notice Combine(StripeSyncResult result, Notice pushed)
+    {
+        if (result.Summary() is not { } first) return pushed;
+        var kind = first.Kind == NoticeKind.Warning || pushed.Kind == NoticeKind.Warning ? NoticeKind.Warning : NoticeKind.Success;
+        return new Notice(first.Message + " " + pushed.Message, kind);
     }
 
     /// <summary>After a recurring run: sends the new invoices of schedules set to send with Stripe.</summary>
@@ -300,7 +339,23 @@ public static class StripeUi
         object? badge = null;
         bool canSend = !inv.Paid && inv.BalanceDue >= 0.50;
 
-        if (link is { IsOpen: true })
+        if (link is { IsOpen: true, Data.ChangedHere: true })
+        {
+            // 2.12: changed here after sending. The old link is not offered: it asks for the old amount.
+            badge = Ui.Badge("Changed here", "warning");
+            body.Children.Add(Ui.Muted($"Changed here, Stripe has the old lines: Stripe invoice {link.Data.Number ?? link.StripeId} asks for {Ui.Money(link.Data.AmountCents / 100.0)}, this invoice now {Ui.Money(inv.BalanceDue)}.", 13.6)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap));
+            body.Children.Add(Ui.Muted("Sync sends this version: the Stripe copy is voided and a new one sent, and Stripe emails the customer a new link.", 13.6)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 8, 0, 10));
+            body.Children.Add(ButtonRow(new[]
+            {
+                Named(Ui.Button("Sync", "Btn.OutlinePrimary", "arrow-repeat", () => _ = SyncInvoiceAsync(shell, inv.Id), small: true), "Sync with Stripe",
+                    "Read this invoice's payments from Stripe, then offer to send this version."),
+                Named(Ui.Button("Void", "Btn.OutlineDanger", "x-octagon", () => _ = VoidAsync(shell, inv.Id), small: true), "Void in Stripe",
+                    "Void the Stripe copy so the customer can no longer pay it online."),
+            }));
+        }
+        else if (link is { IsOpen: true })
         {
             badge = Ui.Badge("Waiting in Stripe", "info");
             body.Children.Add(Ui.Muted($"Stripe invoice {link.Data.Number ?? link.StripeId} for {Ui.Money(link.Data.AmountCents / 100.0)}" +
@@ -327,6 +382,14 @@ public static class StripeUi
             body.Children.Add(Ui.Muted(link.Data.PaidOutOfBand
                 ? "Paid here, so ProfitDjinn told Stripe to stop asking for it."
                 : $"Paid online. Stripe invoice {link.Data.Number ?? link.StripeId}.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+            // 2.12: Stripe was paid less than is due here (it was asking for an older amount).
+            if (canSend)
+            {
+                body.Children.Add(Ui.Muted($"{Ui.Money(inv.BalanceDue)} is still due here. Send Again asks Stripe for it.", 13.6)
+                    .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 8, 0, 10));
+                body.Children.Add(Ui.Button("Send Again", "Btn.Primary", "send", () => _ = SendAsync(shell, inv.Id), small: true)
+                    .Also(b => b.HorizontalAlignment = HorizontalAlignment.Left));
+            }
         }
         else
         {
@@ -376,6 +439,7 @@ public static class StripeUi
         var result = await Run(shell, () => store.Stripe.Sync(new[] { invoiceId }));
         if (result is null) return;
         if (result.WasBusy) { shell.ShowNotice(result.Summary()!); return; }
+        if (await OfferPushAsync(shell, result) is { } pushed) { shell.Reload(Combine(result with { ChangedHere = Array.Empty<ChangedInvoice>() }, pushed)); return; }
         shell.Reload(result.Summary() ?? Notice.Info($"Stripe is up to date for invoice {number}: no new payments or changes."));
     }
 
@@ -387,12 +451,14 @@ public static class StripeUi
         var result = await Run(shell, () => store.Stripe.SyncCustomer(customerId));
         if (result is null) return;
         if (result.WasBusy) { shell.ShowNotice(result.Summary()!); return; }
+        if (await OfferPushAsync(shell, result) is { } pushed) { shell.Reload(Combine(result with { ChangedHere = Array.Empty<ChangedInvoice>() }, pushed)); return; }
         shell.Reload(result.Summary() ?? Notice.Info($"Stripe is up to date for {name}: details read again, no new payments or changes."));
     }
 
     /// <summary>The payment page to print on the invoice: the stored link while it is open in Stripe.</summary>
     public static string? PayUrl(MainWindow shell, long invoiceId) =>
-        shell.Store.Stripe.Enabled && shell.Store.Stripe.InvoiceLink(invoiceId) is { IsOpen: true } l ? l.Data.Url : null;
+        // 2.12: not while changed here: that page asks for the old amount.
+        shell.Store.Stripe.Enabled && shell.Store.Stripe.InvoiceLink(invoiceId) is { IsOpen: true, Data.ChangedHere: false } l ? l.Data.Url : null;
 
     /// <summary>The customer page's Stripe card. Null while Stripe is off.</summary>
     public static FrameworkElement? CustomerCard(MainWindow shell, Customer c)
