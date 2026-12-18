@@ -58,7 +58,8 @@ public sealed class InvoicesPage : AppPage
         left.Children.Add(lead.Margin(0, 4, 0, 0));
 
         // status tabs (Bootstrap btn-group) + search
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        // Same 8px gap as the search row and the header buttons (the outline buttons touched).
+        var tabs = Ui.Row(8);
         tabs.Children.Add(Tab("All", null, "Btn.OutlineSecondary", InvoiceFilter.All, null));
         tabs.Children.Add(Tab("Unpaid / Partial", "exclamation-circle", "Btn.OutlineWarning", InvoiceFilter.Unpaid,
             unpaidCount > 0 ? Ui.Badge(unpaidCount.ToString(), "warningdark").Margin(6, 0, 0, 0) : null));
