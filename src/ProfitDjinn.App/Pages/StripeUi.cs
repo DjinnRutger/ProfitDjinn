@@ -58,10 +58,20 @@ public static class StripeUi
     /// </summary>
     public static async Task<bool> ChooseCustomerAsync(MainWindow shell, long customerId)
     {
+        var done = await ChooseCustomerNoticeAsync(shell, customerId);
+        if (done is null) return false;
+        shell.ShowNotice(done);
+        return true;
+    }
+
+    /// <summary>As <see cref="ChooseCustomerAsync"/>, but returns the notice instead of showing it, so a
+    /// caller that reloads the page can pass it on (a reload clears the notices shown).</summary>
+    public static async Task<Notice?> ChooseCustomerNoticeAsync(MainWindow shell, long customerId, IReadOnlyList<MatchCandidate>? found = null)
+    {
         var store = shell.Store;
         var customer = store.Customers.Get(customerId);
-        var candidates = await Run(shell, () => store.Stripe.Candidates(customerId, refresh: true));
-        if (candidates is null) return false;
+        var candidates = found ?? await Run(shell, () => store.Stripe.Candidates(customerId, refresh: true));
+        if (candidates is null) return null;
 
         string? chosen = null;   // a Stripe customer id, or "" for create new
         var list = new StackPanel();
@@ -119,7 +129,7 @@ public static class StripeUi
             }
             return false;
         }, primaryGlyph: "link-45deg", maxWidth: 820);
-        if (!ok || chosen is null) return false;
+        if (!ok || chosen is null) return null;
 
         Notice? done;
         if (chosen.Length == 0)
@@ -130,7 +140,7 @@ public static class StripeUi
             {
                 string who = close.Customer.Email.Length > 0 ? $"{close.Customer.Name} ({close.Customer.Email})" : close.Customer.Name;
                 if (!await shell.Confirm($"Stripe already has {who}, which looks like the same customer ({string.Join(", ", close.Reasons).ToLowerInvariant()}). Create a separate new Stripe customer anyway?",
-                        "Create New Anyway", danger: true, title: "Possible duplicate")) return false;
+                        "Create New Anyway", danger: true, title: "Possible duplicate")) return null;
                 despite = true;
             }
             done = await Run(shell, () => store.Stripe.CreateCustomer(customerId, despite));
@@ -140,9 +150,42 @@ public static class StripeUi
             string id = chosen;
             done = await Run(shell, () => store.Stripe.LinkCustomer(customerId, id));
         }
-        if (done is null) return false;
-        shell.ShowNotice(done);
-        return true;
+        return done;
+    }
+
+    /// <summary>
+    /// 2.12, New Customer's "Add Customer to Stripe": runs once the customer is saved. With no
+    /// similar Stripe customer it creates one; with a likely or strong match it opens the Link
+    /// dialog instead (never a silent duplicate). A Stripe problem leaves the customer saved and
+    /// says how to link them later.
+    /// </summary>
+    public static async Task AddNewCustomerAsync(MainWindow shell, long customerId)
+    {
+        var store = shell.Store;
+        string name = store.Customers.Get(customerId).Name;
+        string later = $"{name} is saved in ProfitDjinn but not in Stripe. Use Link to Stripe Customer on their page to add them.";
+        Notice? done;
+        try
+        {
+            var candidates = await Task.Run(() => store.Stripe.Candidates(customerId, refresh: true));
+            done = candidates.Any(c => c.Strength >= MatchStrength.Likely)
+                ? await ChooseCustomerNoticeAsync(shell, customerId, candidates)
+                : await Task.Run(() => store.Stripe.CreateCustomer(customerId, despiteSimilar: false));
+        }
+        catch (UserFacingException ex)
+        {
+            shell.ShowNotice(Notice.Warning($"{later} Stripe: {ex.Message}"));
+            return;
+        }
+        if (done is null)
+        {
+            shell.ShowNotice(Notice.Info(later));
+            return;
+        }
+        // Show the linked card, but only if their page is still the one open (a reload rebuilds
+        // the page, which would throw away a half-typed form anywhere else).
+        if (shell.CurrentPage is CustomerDetailPage p && p.CustomerId == customerId) shell.Reload(done);
+        else shell.ShowNotice(done);
     }
 
     // ------------------------------------------------------------------ sending
@@ -310,7 +353,7 @@ public static class StripeUi
                 .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 10));
             body.Children.Add(Ui.Button("Link to Stripe Customer", "Btn.OutlinePrimary", "link-45deg", async () =>
             {
-                if (await ChooseCustomerAsync(shell, c.Id)) shell.Reload();
+                if (await ChooseCustomerNoticeAsync(shell, c.Id) is { } done) shell.Reload(done);
             }, small: true).Also(b => b.HorizontalAlignment = HorizontalAlignment.Stretch));
             return Ui.Card(body, "Stripe", "credit-card");
         }

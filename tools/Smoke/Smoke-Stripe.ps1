@@ -223,6 +223,29 @@ open(p, "w").write(json.dumps(s, indent=2))
     Click "Create 1 Invoice"
     Wait-Like "1 recurring invoice sent with Stripe:*" -seconds 15 | Out-Null
   }
+  Step "New Customer with Add Customer to Stripe creates them in Stripe (2.12)" {
+    Click "Customers"
+    Click "New Customer"
+    Type-Into "Company / Name" "Smoke Electric Co"
+    Type-Into "Email" "billing@smokeelectric.example"
+    $box = Wait-For "Add Customer to Stripe" -type ([System.Windows.Automation.ControlType]::CheckBox)
+    if ($box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') { throw "Add Customer to Stripe should start ticked." }
+    Click "Save Customer"
+    Wait-Like "Stripe customer Smoke Electric Co*created and linked to Smoke Electric Co.*" -seconds 15 | Out-Null
+    Wait-For "Linked" | Out-Null
+  }
+  Step "a name Stripe already has opens the Link dialog, not a duplicate (2.12)" {
+    Click "Customers"
+    Click "New Customer"
+    Type-Into "Company / Name" "Zed Bakery Inc"
+    Type-Into "Email" "zed@bakery.example"
+    Click "Save Customer"
+    Wait-For "Use Selected" -seconds 15 -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Choose-Radio "Use Stripe customer Zed Bakery zed@bakery.example"
+    Click "Use Selected"
+    Wait-Like "Zed Bakery Inc is now linked to Stripe customer*" -seconds 15 | Out-Null
+    Wait-For "Linked" | Out-Null
+  }
   Step "Match Customers to Stripe has nobody left to link" {
     Click "Settings"
     Click "Online Payments settings"
@@ -262,10 +285,12 @@ if fee != [(3.78, "Stripe")]: problems.append(f"fee expense: {fee}")
 fee_paid = c.execute("select sum(amount) from expense_payments").fetchone()[0]
 if fee_paid != 3.78: problems.append(f"fee expense paid: {fee_paid}")
 links = sorted(c.execute("select entity, external_id from external_links where local_id is not null").fetchall())
-if [e for e, _ in links] != ["customer", "invoice", "invoice", "payment"]: problems.append(f"links: {links}")
+if [e for e, _ in links] != ["customer", "customer", "customer", "invoice", "invoice", "payment"]: problems.append(f"links: {links}")
 if ("customer", "cus_seedplumb") not in links: problems.append(f"customer linked to {links}")
-if len(s["Customers"]) != 2: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
-if "create-customer" in s["Calls"]: problems.append("a Stripe customer was created")
+if ("customer", "cus_seedbakery") not in links: problems.append(f"Zed Bakery Inc not linked to the existing Stripe customer: {links}")
+# 2.12: exactly one Stripe customer created, from New Customer; the similar one was linked, not duplicated.
+if [x["Name"] for x in s["Customers"]] != ["Smoke Plumbing, LLC", "Zed Bakery", "Smoke Electric Co"]: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
+if s["Calls"].count("create-customer") != 1: problems.append(f"create-customer calls: {s['Calls'].count('create-customer')}")
 if [i["Status"] for i in s["Invoices"]] != ["paid", "open"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
 if any(k in open(sys.argv[1], "rb").read().decode("latin-1") for k in ["rk_test_51Smoke"]): problems.append("the key is in the database")
 print("; ".join(problems) if problems else "OK")

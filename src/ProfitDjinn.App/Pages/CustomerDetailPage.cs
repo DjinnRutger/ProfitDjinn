@@ -12,6 +12,9 @@ public sealed class CustomerDetailPage : AppPage
 {
     private readonly Customer _c;
 
+    /// <summary>2.12: which customer this page shows, so a background Stripe step can refresh it.</summary>
+    public long CustomerId => _c.Id;
+
     public override string NavKey => "customers";
     public override IReadOnlyList<Crumb> Crumbs => new[] { new Crumb("Customers", () => Shell.Navigate(Routes.Customers(Shell))), new Crumb(_c.Name) };
 
