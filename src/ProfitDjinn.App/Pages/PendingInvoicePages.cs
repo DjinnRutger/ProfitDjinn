@@ -26,11 +26,25 @@ public static class PendingUi
         Notes = p.Notes ?? "",
         Term1 = p.Term1 ?? "",
         Term2 = p.Term2 ?? "",
-        Lines = p.Lines.Select(l => new InvoiceLine
-        {
-            Description = l.Description, Quantity = l.Quantity, Amount = l.Amount, ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd,
-        }).ToList(),
+        // 2.14: as it will be approved, so a metered line at $0 is left off.
+        Lines = p.Lines.Where(l => !(l.IsMetered && l.Amount == 0)).Select(Line).ToList(),
     };
+
+    public static InvoiceLine Line(PendingInvoiceLine l) => new()
+    {
+        Description = l.Description, Quantity = l.Quantity, Amount = l.Amount, ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd,
+    };
+
+    /// <summary>2.14. The note under a metered line: its meter and month, and whether it still follows the meter.</summary>
+    public static string? MeterNote(PendingInvoiceLine l)
+    {
+        if (!l.IsMetered || l.MeterPeriod is null) return null;
+        string what = $"Metered: {l.MeterName ?? "meter"}, {MeterMonth.Label(l.MeterPeriod)}";
+        if (l.Edited) return $"{what}. Changed here, so it no longer follows the meter.";
+        return l.Amount == 0
+            ? $"{what}. $0 for now: left off if it is still $0 when approved."
+            : $"{what}. Follows the meter until approved.";
+    }
 
     public static string Who(PendingInvoice p) => p.Customer?.Name ?? "a deleted customer";
 
@@ -280,9 +294,14 @@ public sealed class PendingInvoicePage : AppPage
 
         // ---- line items
         var inv = PendingUi.AsInvoice(p);
+        // 2.14: every line, including a metered one at $0 (left off on approval), with its meter note.
+        var shown = p.Lines.Select(l => (Line: PendingUi.Line(l), Pending: l)).ToList();
+        var pairs = shown.ToDictionary(x => x.Line, x => x.Pending);
         var lineCols = new List<Column<InvoiceLine>>
         {
-            new("Description", Ui.Star(), InvoiceDetailPage.DescriptionCell),
+            new("Description", Ui.Star(), l => PendingUi.MeterNote(pairs[l]) is { } note
+                ? Ui.Stack(2, InvoiceDetailPage.DescriptionCell(l), Ui.Muted(note, 12.8).Also(t => t.TextWrapping = TextWrapping.Wrap))
+                : InvoiceDetailPage.DescriptionCell(l)),
             new("Qty", Ui.Auto, l => Ui.Muted(InvoiceDetailPage.QtyText(l.Quantity)), HorizontalAlignment.Center),
             new("Unit Price", Ui.Auto, l => Ui.Muted(Ui.Money(l.UnitPrice)), HorizontalAlignment.Right),
             new("Amount", Ui.Auto, l => Ui.Text(Ui.Money(l.Amount), "Body"), HorizontalAlignment.Right),
@@ -294,7 +313,7 @@ public sealed class PendingInvoicePage : AppPage
         };
         var cards = new List<UIElement>
         {
-            Ui.Card(Table.Build(lineCols, inv.Lines, footer: footer, footerShaded: _ => true), "Line Items", "list-ul", bodyPadding: new Thickness(0)),
+            Ui.Card(Table.Build(lineCols, shown.Select(x => x.Line).ToList(), footer: footer, footerShaded: _ => true), "Line Items", "list-ul", bodyPadding: new Thickness(0)),
         };
         if (!string.IsNullOrEmpty(inv.Notes) || !string.IsNullOrEmpty(inv.Term1) || !string.IsNullOrEmpty(inv.Term2))
         {
@@ -395,7 +414,12 @@ public sealed class PendingInvoiceFormPage : AppPage
 
         _lines = new LineBuilder("No line items yet. Click Add Line to get started.", LineDates.Dates);
         _lines.Changed += () => _summaryTotal.Text = Ui.MoneyGrouped(_lines.Total);
-        _lines.SetRows(p.Lines.Select(l => new InvoiceRowInput(l.Description, InvoiceDetailPage.QtyText(l.Quantity), PyMath.JsToFixedText(l.UnitPrice, 2), l.ServiceStart, l.ServiceEnd)));
+        // 2.14: metered lines keep their meter and month; they can be changed here (then they stop following the meter).
+        _lines.Metered = (mid, period) => (p.Lines.FirstOrDefault(l => l.MeterId == mid && l.MeterPeriod == period) is { } ml
+            ? PendingUi.MeterNote(ml) ?? "Metered line" : "Metered line", false);
+        _lines.SetRows(p.Lines.Select(l => new InvoiceRowInput(l.Description, InvoiceDetailPage.QtyText(l.Quantity),
+            l.IsMetered ? MeterUi.PriceText(l.UnitPrice) : PyMath.JsToFixedText(l.UnitPrice, 2), l.ServiceStart, l.ServiceEnd,
+            MeterId: l.MeterId, MeterPeriod: l.MeterPeriod)));
         var headerTools = Ui.Row(8, Ui.Button("Add Line", "Btn.OutlinePrimary", "plus-lg", () => _lines.AddRow("", "1", "", focus: true), small: true));
 
         var terms = Ui.Stack(0,

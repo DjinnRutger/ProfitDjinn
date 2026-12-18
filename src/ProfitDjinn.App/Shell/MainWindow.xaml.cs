@@ -33,6 +33,7 @@ public partial class MainWindow : Window
         ("revenue", "Revenue", "graph-up-arrow"),
         ("profit", "Profit & Loss", "bar-chart-line"),   // 2.2, shown only while Expenses is on
         ("banking", "Banking", "bank"),                  // 2.6, shown only while Bank Accounts is on
+        ("meters", "Meters", "activity"),               // 2.14, shown only while Meters is on
         ("items", "Items", "box-seam"),
     };
 
@@ -294,6 +295,7 @@ public partial class MainWindow : Window
         if (_navButtons.TryGetValue("workorders", out var wo)) wo.Visibility = Store.WorkOrders.Enabled ? Visibility.Visible : Visibility.Collapsed;
         if (_navButtons.TryGetValue("revenue", out var rev)) rev.Visibility = Store.Reports.RevenueEnabled ? Visibility.Visible : Visibility.Collapsed;
         if (_navButtons.TryGetValue("items", out var itm)) itm.Visibility = Store.Items.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (_navButtons.TryGetValue("meters", out var mtr)) mtr.Visibility = Store.Meters.Enabled ? Visibility.Visible : Visibility.Collapsed;
         if (_navButtons.TryGetValue("banking", out var bank)) bank.Visibility = Store.Banking.Enabled ? Visibility.Visible : Visibility.Collapsed;
         SidebarFooter.Visibility = LockButton.Visibility;
 

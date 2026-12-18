@@ -35,6 +35,12 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
   change its date, lines or notes, then **Approve** (it gets its number then; nothing is sent),
   **Approve & Send** (with Stripe on), **Hold** it out of **Approve Selected**, or **Cancel** that
   date. A waiting invoice counts in no total or report.
+- **Meters** (2.14, Settings > Features, off by default): usage billed per customer, such as AI
+  tokens, SMS or storage. Each meter has a default quantity and price and bills the current or
+  the previous month; set one month's values on the **Meters** page without changing the
+  defaults. Put a meter on a monthly recurring invoice with **Add Metered Line**: each invoice
+  takes that month's values, a month at $0 is left off, and a month is never billed twice. The
+  meter page shows which invoice billed each month.
 - **Revenue**: collected revenue by month or year, by customer, and your top ten customers
   over the last 12 months.
 - **Items**: a price list for quick-adding common lines.

@@ -51,10 +51,30 @@ public sealed class PendingInvoiceLine
     public DateOnly? ServiceStart { get; set; }
     public DateOnly? ServiceEnd { get; set; }
 
-    /// <summary>For metered lines (Meters, a later version): the meter and month it bills. Unused in 2.13.</summary>
+    /// <summary>
+    /// 2.14. A metered line: the meter and month ("yyyy-MM") it bills. Until approval it shows the
+    /// meter's current values for that month, unless <see cref="Edited"/> (changed in the queue).
+    /// </summary>
     public long? MeterId { get; set; }
     public string? MeterPeriod { get; set; }
     public bool Edited { get; set; }
 
-    public double UnitPrice => Quantity != 0 ? Amount / Quantity : Amount;
+    /// <summary>Filled on load for metered lines.</summary>
+    public string? MeterName { get; set; }
+    public bool IsMetered => MeterId is not null;
+
+    /// <summary>A metered line that still follows its meter.</summary>
+    public bool FollowsMeter => IsMetered && !Edited;
+
+    /// <summary>Filled on load for metered lines: the meter's rate for the month.</summary>
+    public double? MeterUnitPrice { get; set; }
+
+    /// <summary>
+    /// A metered line that follows its meter shows the meter's rate, so a month at quantity 0 shows
+    /// $0.02, not $0.00, and typing a quantity in the form bills at that rate.
+    /// </summary>
+    public double UnitPrice => FollowsMeter && MeterUnitPrice is { } mp ? mp
+        : Quantity != 0 ? Amount / Quantity
+        : IsMetered && MeterUnitPrice is { } fallback ? fallback
+        : Amount;
 }

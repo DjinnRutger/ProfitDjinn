@@ -30,7 +30,10 @@ public sealed class LineBuilder : StackPanel
         public required TextBox Description, Quantity, UnitPrice;
         public DateBox? From, To;
         public CheckBox? Period;
-        public InvoiceRowInput Input => new(Description.Text, Quantity.Text, UnitPrice.Text, From?.Date, To?.Date, Period?.IsChecked == true);
+        /// <summary>2.14. A metered row carries its meter (and, on a pending invoice, its month) through unchanged.</summary>
+        public long? MeterId;
+        public string? MeterPeriod;
+        public InvoiceRowInput Input => new(Description.Text, Quantity.Text, UnitPrice.Text, From?.Date, To?.Date, Period?.IsChecked == true, MeterId, MeterPeriod);
     }
 
     private readonly List<Row> _rows = new();
@@ -42,6 +45,13 @@ public sealed class LineBuilder : StackPanel
 
     /// <summary>Raised after any row is added, removed or edited.</summary>
     public event Action? Changed;
+
+    /// <summary>
+    /// 2.14. Only forms that show metered lines set this: for a row with a meter, the caption under
+    /// it and whether its quantity and price are locked (a schedule's come from the meter). Rows
+    /// with no meter, and every row of the other forms, are unchanged.
+    /// </summary>
+    public Func<long, string?, (string Note, bool Locked)>? Metered { get; set; }
 
     /// <summary>True once the user has typed in, added or removed a row since the last <see cref="SetRows"/>.</summary>
     public bool IsDirty { get; private set; }
@@ -72,7 +82,7 @@ public sealed class LineBuilder : StackPanel
     public double Total => InvoiceRows.Total(Rows);
 
     public void AddRow(string description, string quantity, string unitPrice, bool focus = false, bool byUser = true,
-        DateOnly? serviceStart = null, DateOnly? serviceEnd = null, bool billPeriod = false)
+        DateOnly? serviceStart = null, DateOnly? serviceEnd = null, bool billPeriod = false, long? meterId = null, string? meterPeriod = null)
     {
         var desc = Ui.TextBox(description, "Description").Also(t => t.Style = Ui.Style("Input.Small"));
         var qty = Ui.TextBox(quantity).Also(t => { t.Style = Ui.Style("Input.Small"); t.HorizontalContentAlignment = HorizontalAlignment.Center; t.Width = 72; });
@@ -83,7 +93,20 @@ public sealed class LineBuilder : StackPanel
         Btn.SetIcon(remove, "trash3");
         Btn.SetSmall(remove, true);
 
-        var row = new Row { Host = null!, Description = desc, Quantity = qty, UnitPrice = unit };
+        var row = new Row { Host = null!, Description = desc, Quantity = qty, UnitPrice = unit, MeterId = meterId, MeterPeriod = meterPeriod };
+        FrameworkElement? meterLine = null;
+        if (meterId is { } mid)
+        {
+            var (note, locked) = Metered?.Invoke(mid, meterPeriod) ?? ("Metered line", false);
+            meterLine = Ui.Muted(note, 12.8).Also(t => { t.TextWrapping = TextWrapping.Wrap; t.Margin = new Thickness(16, 0, 12, 10); });
+            if (locked)
+                foreach (var box in new[] { qty, unit })
+                {
+                    box.IsReadOnly = true;
+                    box.IsTabStop = false;
+                    box.ToolTip = "Comes from the meter each month. Change it on the Meters page.";
+                }
+        }
         UIElement actions = remove;
         FrameworkElement? extra = null;
         if (_dates != LineDates.None)
@@ -108,6 +131,7 @@ public sealed class LineBuilder : StackPanel
 
         var grid = RowGrid(desc, qty, unit, actions);
         var content = new StackPanel { Children = { grid } };
+        if (meterLine is not null) content.Children.Add(meterLine);
         if (extra is not null) content.Children.Add(extra);
         var host = new Border { Child = content, BorderThickness = new Thickness(0, 0, 0, 1) }.WithResource(Border.BorderBrushProperty, "Border");
         row.Host = host;
@@ -135,7 +159,7 @@ public sealed class LineBuilder : StackPanel
         _rows.Clear();
         _body.Children.Clear();
         foreach (var r in rows) AddRow(r.Description, r.Quantity, r.UnitPrice, byUser: false,
-            serviceStart: r.ServiceStart, serviceEnd: r.ServiceEnd, billPeriod: r.BillPeriod);
+            serviceStart: r.ServiceStart, serviceEnd: r.ServiceEnd, billPeriod: r.BillPeriod, meterId: r.MeterId, meterPeriod: r.MeterPeriod);
         _suppress = false;
         IsDirty = false;
         Refresh();

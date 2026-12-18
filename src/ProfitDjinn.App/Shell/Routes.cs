@@ -68,6 +68,15 @@ public static class Routes
     public static Func<AppPage> NewVendor(MainWindow s) => Vnd(s, () => new VendorFormPage(s, null));
     public static Func<AppPage> EditVendor(MainWindow s, long id) => Vnd(s, () => new VendorFormPage(s, id));
 
+    // ---- 2.14 meters (Settings > Features, off by default): these open the Dashboard while off.
+    // Metered lines already on schedules keep billing while Meters is off.
+    private static Func<AppPage> Mtr(MainWindow s, Func<AppPage> open) => () => s.Store.Meters.Enabled ? open() : new DashboardPage(s);
+
+    public static Func<AppPage> Meters(MainWindow s, string? period, int page = 1) => Mtr(s, () => new MetersPage(s, period, page));
+    public static Func<AppPage> Meter(MainWindow s, long id, int page = 1) => Mtr(s, () => new MeterPage(s, id, page));
+    public static Func<AppPage> NewMeter(MainWindow s, long? customerId) => Mtr(s, () => new MeterFormPage(s, null, customerId));
+    public static Func<AppPage> EditMeter(MainWindow s, long id) => Mtr(s, () => new MeterFormPage(s, id, null));
+
     // ---- 2.9 purchase orders (Settings > Features, off by default): these open the Dashboard while off.
     private static Func<AppPage> Po(MainWindow s, Func<AppPage> open) => () => s.Store.PurchaseOrders.Enabled ? open() : new DashboardPage(s);
 
@@ -131,6 +140,8 @@ public static class Routes
                 "upcoming" => Upcoming(s, id),
                 "pendinginvoice" => PendingInvoice(s, id),
                 "editpendinginvoice" => EditPendingInvoice(s, id),
+                "meter" => Meter(s, id),
+                "editmeter" => EditMeter(s, id),
                 "bankaccount" => BankAccount(s, id),
                 "reconcile" => Reconcile(s, id),
                 _ => Dashboard(s),
@@ -161,6 +172,8 @@ public static class Routes
         "recurring" => Recurring(s),
         "recurringinvoices" => RecurringInvoices(s),
         "pendinginvoices" => PendingInvoices(s),
+        "meters" => Meters(s, null),
+        "newmeter" => NewMeter(s, null),
         "banking" => Banking(s),
         "newrecurringinvoice" => NewRecurringInvoice(s),
         "newrecurring" => NewRecurring(s),

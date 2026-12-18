@@ -107,6 +107,7 @@ internal static class Seed
         new(SettingKeys.ItemsEnabled, "true", "boolean", "Service items: a price list to quick-add onto invoices", "features", null),
         new(SettingKeys.VendorsEnabled, "false", "boolean", "Vendors: the businesses you buy from", "features", null),
         new(SettingKeys.PurchaseOrdersEnabled, "false", "boolean", "Purchase orders to your vendors", "features", null),
+        new(SettingKeys.MetersEnabled, "false", "boolean", "Meters: usage billed each month on recurring invoices", "features", null),
         new(SettingKeys.PurchaseOrderPrefix, "PO", "text", "Purchase order number prefix", "purchaseorders", null),
         new(SettingKeys.PurchaseOrderNextNumber, "1001", "number", "Next purchase order number sequence start", "purchaseorders", null),
         new(SettingKeys.CompanyContactLine, "", "text", "Contact line printed under your logo, e.g. Jane Smith, Owner", "invoices", null),

@@ -114,6 +114,7 @@ public sealed class RecurringInvoiceFormPage : AppPage
     private readonly CheckBox _approval;
     private readonly CheckBox? _stripe;
     private readonly LineBuilder _lines;
+    private readonly Dictionary<long, CustomerMeter> _meters;
     private readonly TextBlock _summaryTotal = new() { FontWeight = FontWeights.Bold, FontSize = 24 };
     private readonly TextBlock _nextText = Ui.Muted("", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap);
 
@@ -209,8 +210,15 @@ public sealed class RecurringInvoiceFormPage : AppPage
 
         _lines = new LineBuilder("No line items yet. Click Add Line to get started.", LineDates.Period);
         _lines.Changed += () => _summaryTotal.Text = Ui.MoneyGrouped(_lines.Total);
+        // 2.14: a metered line's quantity and price come from its meter each month; the form shows
+        // the defaults, locked. Lines without a meter are the fixed lines they always were.
+        _meters = Store.Meters.List().ToDictionary(m => m.Id);
+        _lines.Metered = (mid, _) => _meters.TryGetValue(mid, out var m)
+            ? ($"Metered: {m.Description}{(m.IsActive ? "" : " (off: left off until turned on)")}, billing {(m.Bills == MeterBills.Previous ? "the previous month" : "the invoice's own month")}. Quantity and price come from Meters each month; the defaults are shown.", true)
+            : ("Metered: this meter no longer exists. Remove the line.", true);
         if (existing is not null)
-            _lines.SetRows(existing.Lines.Select(l => new InvoiceRowInput(l.Description, InvoiceDetailPage.QtyText(l.Quantity), PyMath.JsToFixedText(l.UnitPrice, 2), BillPeriod: l.BillPeriod)));
+            _lines.SetRows(existing.Lines.Select(l => new InvoiceRowInput(l.Description, InvoiceDetailPage.QtyText(l.Quantity),
+                l.Meter is { } m ? MeterUi.PriceText(m.DefaultUnitPrice) : PyMath.JsToFixedText(l.UnitPrice, 2), BillPeriod: l.BillPeriod, MeterId: l.MeterId)));
         var headerTools = Ui.Row(8);
         // 2.7: no quick-add while Service items is off.
         var items = Store.Items.Enabled ? Store.Items.Active() : Array.Empty<ProfitDjinn.Core.Model.ServiceItem>();
@@ -227,6 +235,8 @@ public sealed class RecurringInvoiceFormPage : AppPage
             };
             headerTools.Children.Add(picker);
         }
+        if (Store.Meters.Enabled || existing?.Lines.Any(l => l.IsMetered) == true)
+            headerTools.Children.Add(Ui.Button("Add Metered Line", "Btn.OutlinePrimary", "activity", AddMetered, small: true).Margin(8, 0, 0, 0));
         headerTools.Children.Add(Ui.Button("Add Line", "Btn.OutlinePrimary", "plus-lg", () => _lines.AddRow("", "1", "", focus: true), small: true).Margin(8, 0, 0, 0));
         var linesBody = Ui.Stack(0, _lines,
             new Border { Padding = new Thickness(16, 10, 16, 12), Child = Ui.Muted("Tip: type {month} and {year} to show the billing period, e.g. \"Lawn care - {month} {year}\" prints as \"Lawn care - November 2026\" (works in Notes too). The calendar button on a line prints the period as service dates.", 12.8)
@@ -273,6 +283,37 @@ public sealed class RecurringInvoiceFormPage : AppPage
 
     private Func<AppPage> Back() =>
         _fromCustomer is { } cid ? Routes.Customer(Shell, cid) : Routes.RecurringInvoices(Shell);
+
+    /// <summary>2.14. Adds a line that bills one of the customer's meters (one not on a line yet, here or on another schedule).</summary>
+    private async void AddMetered()
+    {
+        if (_customer.SelectedId is not { } cid)
+        {
+            Shell.ShowError("Choose the customer first: a metered line bills one of their meters.");
+            return;
+        }
+        var here = _lines.Rows.Where(r => r.MeterId is not null).Select(r => r.MeterId!.Value).ToHashSet();
+        var meters = Store.Meters.List(cid, includeInactive: false)
+            .Where(m => !here.Contains(m.Id) && (Store.Meters.ScheduleId(m.Id) is not { } other || other == _id))
+            .ToList();
+        if (meters.Count == 0)
+        {
+            Shell.ShowError("This customer has no meters free to add: each meter can be on one recurring invoice. Add one on the customer's page or the Meters page.");
+            return;
+        }
+        var pick = new Dropdown
+        {
+            ItemsSource = meters.Select(m => $"{m.Description} — {MeterUi.Qty(m.DefaultQuantity)} x {MeterUi.Price(m.DefaultUnitPrice)}{(m.Bills == MeterBills.Previous ? ", previous month" : "")}").ToList(),
+            SelectedIndex = 0,
+        };
+        var body = Ui.Stack(0, Ui.Field("Meter", pick),
+            Ui.Muted("Each invoice takes the meter's quantity and price for its month. A month that comes to $0 is left off the invoice. Type {month} in the description to show that month.", 13.6)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap));
+        if (!await Shell.OpenDialog("Add Metered Line", "activity", body, "Add Line", () => pick.SelectedIndex >= 0, primaryGlyph: "plus-lg")) return;
+        var chosen = meters[pick.SelectedIndex];
+        _meters[chosen.Id] = chosen;
+        _lines.AddRow(chosen.Description, MeterUi.Qty(chosen.DefaultQuantity), MeterUi.PriceText(chosen.DefaultUnitPrice), meterId: chosen.Id);
+    }
 
     /// <summary>"Next invoice: Nov 01, 2026" under the total, from what is typed so far.</summary>
     private void UpdateNext(RecurringInvoice? existing = null)

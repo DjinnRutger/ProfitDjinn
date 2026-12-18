@@ -22,18 +22,27 @@ public sealed record RecurringInvoiceDraft(
     bool RequireApproval = false);
 
 /// <summary>2.13. A pending invoice made by a run, for the start-up notice.</summary>
-public sealed record PendingCreated(long PendingId, long RecurringId, string CustomerName, DateOnly Date, double Total);
+public sealed record PendingCreated(long PendingId, long RecurringId, string CustomerName, DateOnly Date, double Total)
+{
+    /// <summary>2.14. Metered lines left off (their month was already billed).</summary>
+    public IReadOnlyList<string> Remarks { get; init; } = Array.Empty<string>();
+}
 
 /// <summary>2.13. What the Pending Approval edit form submits.</summary>
 public sealed record PendingInvoiceDraft(DateOnly? InvoiceDate, string Notes, string Term1, string Term2, IReadOnlyList<InvoiceLineDraft> Lines);
 
 /// <summary>One invoice created from a schedule.</summary>
-public sealed record IssuedInvoice(long InvoiceId, long RecurringId, string InvoiceNumber, string CustomerName, DateOnly Date, double Total);
+public sealed record IssuedInvoice(long InvoiceId, long RecurringId, string InvoiceNumber, string CustomerName, DateOnly Date, double Total)
+{
+    /// <summary>2.14. Metered lines left off (their month was already billed).</summary>
+    public IReadOnlyList<string> Remarks { get; init; } = Array.Empty<string>();
+}
 
 /// <summary>The next invoice a schedule will create.</summary>
 public sealed record UpcomingInvoice(RecurringInvoice Schedule, DateOnly Date)
 {
-    public double Total => Schedule.Total;
+    /// <summary>What it will bill. 2.14: metered lines at that month's meter values, $0 ones left out.</summary>
+    public double Total { get; init; } = Schedule.Total;
 }
 
 /// <summary>
@@ -48,6 +57,9 @@ public sealed record RecurringRevenue(double Monthly, double Yearly, int ActiveC
 public sealed record RecurringInvoiceRun(IReadOnlyList<IssuedInvoice> Created, IReadOnlyList<string> Problems)
 {
     public IReadOnlyList<PendingCreated> Pending { get; init; } = Array.Empty<PendingCreated>();
+
+    /// <summary>2.14. Not problems, but worth saying: a date with nothing to bill, a metered line left off.</summary>
+    public IReadOnlyList<string> Remarks { get; init; } = Array.Empty<string>();
 }
 
 /// <summary>
@@ -108,11 +120,16 @@ public sealed class RecurringInvoiceService
     /// The next invoice of every active schedule, soonest first. With <paramref name="through"/>,
     /// only those on or before it.
     /// </summary>
-    public IReadOnlyList<UpcomingInvoice> Upcoming(DateOnly? through = null) => List()
+    public IReadOnlyList<UpcomingInvoice> Upcoming(DateOnly? through = null) => _db.Run(db => Load(db, null, null)
         .Where(t => t.IsActive && t.NextDate is { } d && (through is null || d <= through))
-        .Select(t => new UpcomingInvoice(t, t.NextDate!.Value))
+        .Select(t => new UpcomingInvoice(t, t.NextDate!.Value)
+        {
+            Total = t.Lines.Any(l => l.IsMetered)
+                ? PyMath.Sum(Build(t, t.NextDate!.Value, Meters(db, null)).Where(Bills), b => b.Line.Amount)
+                : t.Total,
+        })
         .OrderBy(u => u.Date).ThenBy(u => u.Schedule.Customer?.Name, StringComparer.OrdinalIgnoreCase)
-        .ToList();
+        .ToList());
 
     /// <summary>
     /// For the dashboard: every invoice the active schedules will create from now through
@@ -165,7 +182,7 @@ public sealed class RecurringInvoiceService
     {
         var t = Load(db, null, null, id).SingleOrDefault() ?? throw NotFound();
         RequireNext(t, date);
-        var invoice = Build(t, date, _invoices.NextNumber(db, null));
+        var invoice = ToInvoice(t, date, _invoices.NextNumber(db, null), Build(t, date, Meters(db, null)).Where(Bills).Select(b => b.Line));
         invoice.Customer = Loader.Customer(db, t.CustomerId);
         return invoice;
     });
@@ -250,7 +267,10 @@ public sealed class RecurringInvoiceService
         RequireNext(t, date);
         if (t.RequireApproval)
             throw new UserFacingException($"The recurring invoice for {t.Customer?.Name ?? "this customer"} needs approval, so it can't be issued directly. Use Create for Review: it goes to Pending Approval, where you approve it.");
-        return IssueIn(db, tx, t, date);
+        var remarks = new List<string>();
+        var issued = IssueIn(db, tx, t, date, remarks)
+            ?? throw new UserFacingException($"Nothing to bill on {Day(date)}: every line is metered, and each comes to $0 or its meter is off. Enter the meter values first, or skip this date.");
+        return issued with { Remarks = remarks };
     });
 
     /// <summary>
@@ -263,7 +283,10 @@ public sealed class RecurringInvoiceService
         RequireNext(t, date);
         if (!t.RequireApproval)
             throw new UserFacingException("This recurring invoice does not need approval. Issue it instead.");
-        return DraftIn(db, tx, t, date);
+        var remarks = new List<string>();
+        var made = DraftIn(db, tx, t, date, remarks)
+            ?? throw new UserFacingException($"Nothing to review for {Day(date)}: every line is metered and its meter is off or already billed.");
+        return made with { Remarks = remarks };
     });
 
     /// <summary>Passes on the schedule's next date without creating an invoice for it.</summary>
@@ -286,6 +309,7 @@ public sealed class RecurringInvoiceService
         var created = new List<IssuedInvoice>();
         var pending = new List<PendingCreated>();
         var problems = new List<string>();
+        var remarks = new List<string>();
         foreach (var t in List().Where(t => t.IsActive))
         {
             DateOnly from = t.GeneratedThrough is { } g ? g.AddDays(1) : t.StartDate;
@@ -298,6 +322,10 @@ public sealed class RecurringInvoiceService
                 problems.Add($"{t.Customer?.Name ?? "A deleted customer"} is inactive, so its recurring invoice was not created. Make the customer active, or pause the schedule.");
                 continue;
             }
+            // Collected per schedule and kept only if its transaction commits.
+            var made = new List<IssuedInvoice>();
+            var drafts = new List<PendingCreated>();
+            var said = new List<string>();
             try
             {
                 _db.InTransaction((db, tx) =>
@@ -306,17 +334,20 @@ public sealed class RecurringInvoiceService
                     {
                         if (db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM recurring_invoice_runs WHERE recurring_id = @Id AND date = @d)", new { t.Id, d }, tx))
                             continue;
-                        if (t.RequireApproval) pending.Add(DraftIn(db, tx, t, d));
-                        else created.Add(IssueIn(db, tx, t, d));
+                        if (t.RequireApproval) { if (DraftIn(db, tx, t, d, said) is { } p) drafts.Add(p); }
+                        else if (IssueIn(db, tx, t, d, said) is { } i) made.Add(i);
                     }
                 });
+                created.AddRange(made);
+                pending.AddRange(drafts);
+                remarks.AddRange(said);
             }
             catch (Exception e) when (e is SqliteException or UserFacingException)
             {
                 problems.Add($"The recurring invoice for {t.Customer.Name} could not be created: {e.Message}");
             }
         }
-        return new RecurringInvoiceRun(created, problems) { Pending = pending };
+        return new RecurringInvoiceRun(created, problems) { Pending = pending, Remarks = remarks };
     }
 
     /// <summary>"2 recurring invoices created: INV1043 Maple Street HOA (Nov 01), ..." for the notice at start.</summary>
@@ -335,6 +366,7 @@ public sealed class RecurringInvoiceService
             string more = run.Pending.Count > 3 ? $", and {run.Pending.Count - 3} more" : "";
             parts.Add($"{run.Pending.Count} recurring {Fmt.Plural(run.Pending.Count, "invoice")} waiting for approval: {string.Join(", ", names)}{more}. See Pending Approval on Invoices.");
         }
+        parts.AddRange(run.Remarks);
         parts.AddRange(run.Problems);
         if (parts.Count == 0) return null;
         string text = string.Join(" ", parts);
@@ -366,6 +398,10 @@ public sealed class RecurringInvoiceService
         bool active = db.ExecuteScalar<bool?>("SELECT is_active FROM customers WHERE id = @CustomerId", new { p.CustomerId }, tx) ?? false;
         if (!active) throw new UserFacingException($"{p.Customer?.Name ?? "This customer"} is inactive or deleted. Make the customer active before approving the invoice.");
         if (p.Lines.Count == 0) throw new UserFacingException("This invoice has no lines. Edit it and add one, or cancel it.");
+        // 2.14: a metered line that comes to $0 is left off; its month is let go with the draft below.
+        var kept = p.Lines.Where(l => !(l.IsMetered && l.Amount == 0)).ToList();
+        if (kept.Count == 0)
+            throw new UserFacingException("Every line on this invoice is metered and comes to $0, so there is nothing to bill. Enter the meter values on the Meters page, or cancel it.");
         var invoice = new Invoice
         {
             InvoiceNumber = _invoices.NextNumber(db, tx),
@@ -374,9 +410,13 @@ public sealed class RecurringInvoiceService
             Notes = p.Notes ?? "",
             Term1 = p.Term1 ?? "",
             Term2 = p.Term2 ?? "",
-            Lines = p.Lines.Select(l => new InvoiceLine { Description = l.Description, Quantity = l.Quantity, Amount = l.Amount, ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd }).ToList(),
+            Lines = kept.Select(l => new InvoiceLine { Description = l.Description, Quantity = l.Quantity, Amount = l.Amount, ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd }).ToList(),
         };
         long invoiceId = WriteInvoice(db, tx, invoice);
+        // The months billed are recorded with the values billed, so later meter edits never change this invoice.
+        foreach (var l in kept.Where(l => l.IsMetered && l.MeterPeriod is not null))
+            if (!MeterService.ClaimForInvoice(db, tx, l.MeterId!.Value, l.MeterPeriod!, invoiceId, l.Quantity, l.Amount, p.Id))
+                throw new UserFacingException($"{l.Description} for {MeterMonth.Label(l.MeterPeriod!)} was already billed on another invoice. Remove that line here, then approve.");
         // The run row was written when the pending invoice was made; it now points at the invoice.
         int linked = db.Execute("UPDATE recurring_invoice_runs SET invoice_id = @invoiceId WHERE recurring_id = @RecurringId AND date = @Date",
             new { invoiceId, p.RecurringId, p.Date }, tx);
@@ -432,9 +472,10 @@ public sealed class RecurringInvoiceService
         checks.MaxLength("term2", draft.Term2, 300);
         var lines = (draft.Lines ?? Array.Empty<InvoiceLineDraft>())
             .Select(l => l with { Description = (l.Description ?? "").Trim() })
-            .Where(l => l.Description.Length > 0 || l.Amount != 0)
+            .Where(l => l.Description.Length > 0 || l.Amount != 0 || l.MeterId is not null)
             .ToList();
         if (lines.Any(l => l.Description.Length > 500)) checks.Add("lines", "A line description cannot be longer than 500 characters.");
+        if (lines.Any(l => l.Description.Length == 0)) checks.Add("lines", "Every line needs a description.");
         InvoiceService.CheckServiceDates(checks, lines);
         checks.ThrowIfAny();
         if (lines.Count == 0) throw new UserFacingException("At least one line item is required.");
@@ -443,15 +484,26 @@ public sealed class RecurringInvoiceService
             var p = LoadPending(db, tx, pendingId).SingleOrDefault() ?? throw PendingNotFound();
             db.Execute("UPDATE pending_invoices SET invoice_date = @date, notes = @Notes, term1 = @Term1, term2 = @Term2 WHERE id = @pendingId",
                 new { date = draft.InvoiceDate, Notes = draft.Notes ?? "", Term1 = draft.Term1 ?? "", Term2 = draft.Term2 ?? "", pendingId }, tx);
-            // Every saved line is marked Edited and keeps no meter link. Nothing reads those in 2.13.
-            // Metered lines (later) must carry meter_id/meter_period through an edit and mark only
-            // the lines actually changed, or any save would detach them from their meters.
-            db.Execute("DELETE FROM pending_invoice_lines WHERE pending_id = @pendingId", new { pendingId }, tx);
-            SavePendingLines(db, tx, pendingId, lines.Select(l => new PendingInvoiceLine
+            // 2.14: a metered line keeps its meter and month through the edit. It goes on following the
+            // meter unless it was changed here (then it keeps what was typed). A metered line removed
+            // here lets go of its month. Lines typed here are plain lines (Edited, no meter).
+            var metered = p.Lines.Where(l => l.IsMetered && l.MeterPeriod is not null).ToList();
+            var saved = new List<PendingInvoiceLine>();
+            foreach (var l in lines)
             {
-                Description = l.Description, Quantity = l.Quantity, Amount = PyMath.Round(l.Amount, 2),
-                ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd, Edited = true,
-            }).ToList());
+                var o = l.MeterId is { } mid ? metered.FirstOrDefault(x => x.MeterId == mid && x.MeterPeriod == l.MeterPeriod) : null;
+                if (o is not null) metered.Remove(o);
+                saved.Add(new PendingInvoiceLine
+                {
+                    Description = l.Description, Quantity = l.Quantity, Amount = PyMath.Round(l.Amount, 2),
+                    ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd,
+                    MeterId = o?.MeterId, MeterPeriod = o?.MeterPeriod,
+                    Edited = o is null || o.Edited || !SameAsShown(o, l),
+                });
+            }
+            foreach (var gone in metered) MeterService.ReleaseMonth(db, tx, gone.MeterId!.Value, gone.MeterPeriod!, pendingId);
+            db.Execute("DELETE FROM pending_invoice_lines WHERE pending_id = @pendingId", new { pendingId }, tx);
+            SavePendingLines(db, tx, pendingId, saved);
             return Notice.Success($"Pending invoice for {p.Customer?.Name ?? "this customer"} saved. It is still waiting for approval.");
         });
     }
@@ -481,7 +533,12 @@ public sealed class RecurringInvoiceService
 
     // ------------------------------------------------------------------ helpers
 
-    private IssuedInvoice IssueIn(SqliteConnection db, SqliteTransaction tx, RecurringInvoice t, DateOnly d)
+    /// <summary>
+    /// Creates the invoice for one date and uses the date up. 2.14: metered lines take that month's
+    /// meter values and record the month as billed; $0 ones are left off. Null when nothing was left
+    /// to bill: no invoice, but the date is still used up (and said in <paramref name="remarks"/>).
+    /// </summary>
+    private IssuedInvoice? IssueIn(SqliteConnection db, SqliteTransaction tx, RecurringInvoice t, DateOnly d, List<string> remarks)
     {
         if (db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM recurring_invoice_runs WHERE recurring_id = @Id AND date = @d)", new { t.Id, d }, tx))
             throw new UserFacingException($"The {Day(d)} invoice for this schedule was already created.");
@@ -490,14 +547,33 @@ public sealed class RecurringInvoiceService
 
         // Stripe hook (docs/stripe-readiness.md): a schedule whose collection_method is handled
         // by a provider would hand off here. Today every schedule is send_invoice.
-        var invoice = Build(t, d, _invoices.NextNumber(db, tx));
+        var built = Build(t, d, Meters(db, tx));
+        var said = LeftOff(built);
+        var keep = built.Where(Bills).ToList();
+        if (keep.Count == 0)
+        {
+            UseUp(db, tx, t, d, invoiceId: null);
+            remarks.Add($"Nothing to bill for {t.Customer?.Name ?? "a customer"} on {Day(d)}: every line is metered, and each came to $0 or its meter is off, so no invoice was made.");
+            return null;
+        }
+        var invoice = ToInvoice(t, d, _invoices.NextNumber(db, tx), keep.Select(b => b.Line));
         long invoiceId = WriteInvoice(db, tx, invoice);
+        foreach (var b in keep.Where(b => b.MeterId is not null))
+            if (!MeterService.ClaimForInvoice(db, tx, b.MeterId!.Value, b.Period!, invoiceId, b.Line.Quantity, b.Line.Amount))
+                throw new UserFacingException($"{b.Line.Description} for {MeterMonth.Label(b.Period!)} was billed elsewhere at the same time. Try again.");
+        UseUp(db, tx, t, d, invoiceId);
+        remarks.AddRange(said);
+        return new IssuedInvoice(invoiceId, t.Id, invoice.InvoiceNumber, t.Customer?.Name ?? "", d, PyMath.Sum(invoice.Lines, l => l.Amount));
+    }
+
+    /// <summary>The run row and generated_through: the date is never made again.</summary>
+    private static void UseUp(SqliteConnection db, SqliteTransaction tx, RecurringInvoice t, DateOnly d, long? invoiceId)
+    {
         db.Execute("INSERT INTO recurring_invoice_runs (recurring_id, date, invoice_id, created_at) VALUES (@Id, @d, @invoiceId, @now)",
             new { t.Id, d, invoiceId, now = SqlFormat.NowUtc() }, tx);
         db.Execute("UPDATE recurring_invoices SET generated_through = @d WHERE id = @Id AND (generated_through IS NULL OR generated_through < @d)",
             new { d, t.Id }, tx);
         t.GeneratedThrough = t.GeneratedThrough is { } g && g > d ? g : d;
-        return new IssuedInvoice(invoiceId, t.Id, invoice.InvoiceNumber, t.Customer?.Name ?? "", d, PyMath.Sum(invoice.Lines, l => l.Amount));
     }
 
     /// <summary>The one writer of a recurring (or approved) invoice: the invoice row and its lines.</summary>
@@ -517,29 +593,41 @@ public sealed class RecurringInvoiceService
     /// 2.13. The pending counterpart of <see cref="IssueIn"/>: the same invoice, built the same way
     /// but with no number, kept in the queue. The date is used up exactly as when an invoice is made
     /// (run row with no invoice yet, generated_through), so it is never made twice.
+    /// 2.14: metered lines are kept even at $0 (they follow the meter until approval, which leaves
+    /// $0 ones off) and hold their month. Null when every line's meter is off or already billed.
     /// </summary>
-    private PendingCreated DraftIn(SqliteConnection db, SqliteTransaction tx, RecurringInvoice t, DateOnly d)
+    private PendingCreated? DraftIn(SqliteConnection db, SqliteTransaction tx, RecurringInvoice t, DateOnly d, List<string> remarks)
     {
         if (db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM recurring_invoice_runs WHERE recurring_id = @Id AND date = @d)", new { t.Id, d }, tx))
             throw new UserFacingException($"The {Day(d)} invoice for this schedule was already created.");
         bool active = db.ExecuteScalar<bool?>("SELECT is_active FROM customers WHERE id = @CustomerId", new { t.CustomerId }, tx) ?? false;
         if (!active) throw new UserFacingException($"{t.Customer?.Name ?? "This customer"} is inactive or deleted. Make the customer active before creating the invoice.");
 
-        var invoice = Build(t, d, number: "");
+        var built = Build(t, d, Meters(db, tx));
+        var said = LeftOff(built);
+        var keep = built.Where(b => b.Skip is null).ToList();
+        if (keep.Count == 0)
+        {
+            UseUp(db, tx, t, d, invoiceId: null);
+            remarks.Add($"Nothing to review for {t.Customer?.Name ?? "a customer"} on {Day(d)}: every line is metered and its meter is off or already billed.");
+            return null;
+        }
+        var invoice = ToInvoice(t, d, "", keep.Select(b => b.Line));
         long pendingId = db.ExecuteScalar<long>("""
             INSERT INTO pending_invoices (recurring_id, date, invoice_date, customer_id, notes, term1, term2, status, created_at)
             VALUES (@Id, @d, @d, @CustomerId, @Notes, @Term1, @Term2, @status, @now);
             SELECT last_insert_rowid();
             """, new { t.Id, d, t.CustomerId, invoice.Notes, invoice.Term1, invoice.Term2, status = PendingStatus.Pending, now = SqlFormat.NowUtc() }, tx);
-        SavePendingLines(db, tx, pendingId, invoice.Lines.Select(l => new PendingInvoiceLine
+        SavePendingLines(db, tx, pendingId, keep.Select(b => new PendingInvoiceLine
         {
-            Description = l.Description, Quantity = l.Quantity, Amount = l.Amount, ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd,
+            Description = b.Line.Description, Quantity = b.Line.Quantity, Amount = b.Line.Amount, ServiceStart = b.Line.ServiceStart, ServiceEnd = b.Line.ServiceEnd,
+            MeterId = b.MeterId, MeterPeriod = b.Period,
         }).ToList());
-        db.Execute("INSERT INTO recurring_invoice_runs (recurring_id, date, invoice_id, created_at) VALUES (@Id, @d, NULL, @now)",
-            new { t.Id, d, now = SqlFormat.NowUtc() }, tx);
-        db.Execute("UPDATE recurring_invoices SET generated_through = @d WHERE id = @Id AND (generated_through IS NULL OR generated_through < @d)",
-            new { d, t.Id }, tx);
-        t.GeneratedThrough = t.GeneratedThrough is { } g && g > d ? g : d;
+        foreach (var b in keep.Where(b => b.MeterId is not null))
+            if (!MeterService.ClaimForPending(db, tx, b.MeterId!.Value, b.Period!, pendingId))
+                throw new UserFacingException($"{b.Line.Description} for {MeterMonth.Label(b.Period!)} was billed elsewhere at the same time. Try again.");
+        UseUp(db, tx, t, d, invoiceId: null);
+        remarks.AddRange(said);
         return new PendingCreated(pendingId, t.Id, t.Customer?.Name ?? "", d, PyMath.Sum(invoice.Lines, l => l.Amount));
     }
 
@@ -558,6 +646,7 @@ public sealed class RecurringInvoiceService
 
     private static void DeletePending(SqliteConnection db, SqliteTransaction tx, string where, object args)
     {
+        MeterService.ReleasePending(db, tx, where, args);
         db.Execute($"DELETE FROM pending_invoice_lines WHERE pending_id IN (SELECT id FROM pending_invoices WHERE {where})", args, tx);
         db.Execute($"DELETE FROM pending_invoices WHERE {where}", args, tx);
     }
@@ -575,18 +664,96 @@ public sealed class RecurringInvoiceService
         {
             p.Lines = lines[p.Id].ToList();
             p.Customer = customers.GetValueOrDefault(p.CustomerId);
+            // 2.14: a metered line not changed in the queue shows its meter's current values for its month.
+            // Everything that reads a pending invoice (lists, preview, Approve) comes through here.
+            foreach (var l in p.Lines.Where(l => l.IsMetered && l.MeterPeriod is not null))
+            {
+                if (MeterService.ValueIn(db, tx, l.MeterId!.Value, l.MeterPeriod!) is not { } v) continue;
+                l.MeterName = v.Meter.Description;
+                l.MeterUnitPrice = v.UnitPrice;
+                if (l.Edited) continue;
+                l.Quantity = v.Quantity;
+                l.Amount = v.Amount;
+            }
         }
         return all;
     }
 
+    /// <summary>
+    /// 2.14. A metered line came back from the edit form as it was shown. The form prints a metered
+    /// unit price to 4 decimal places (MeterUi.PriceText), so the amount it sends back can be off by
+    /// half of 0.0001 per unit plus the cent rounding; any real price edit (0.0001 or more) is larger.
+    /// </summary>
+    private static bool SameAsShown(PendingInvoiceLine shown, InvoiceLineDraft back) =>
+        shown.Description == back.Description
+        && shown.ServiceStart == back.ServiceStart && shown.ServiceEnd == back.ServiceEnd
+        && shown.Quantity == back.Quantity
+        && Math.Abs(PyMath.Round(back.Amount, 2) - shown.Amount) <= Math.Abs(shown.Quantity) * 0.00005 + 0.005 + 1e-9;
+
     private static UserFacingException PendingNotFound() =>
         new("That pending invoice is no longer waiting. It may have been approved or cancelled.");
 
-    /// <summary>The invoice a schedule makes on a date. Amounts are rounded to cents as saved.</summary>
-    private static Invoice Build(RecurringInvoice t, DateOnly d, string number)
+    /// <summary>
+    /// 2.14. One line a schedule makes for a date. A metered line carries its meter and month, and
+    /// <see cref="Skip"/> says why it must be left off: "off" (meter turned off), "billed" (the month
+    /// is on another invoice), "waiting" (held by an invoice waiting for approval), "missing".
+    /// </summary>
+    private sealed record BuiltLine(InvoiceLine Line, long? MeterId, string? Period, string? Skip, string? Where = null);
+
+    /// <summary>A line that goes on a real invoice: not skipped, and not a metered line at $0.</summary>
+    private static bool Bills(BuiltLine b) => b.Skip is null && !(b.MeterId is not null && b.Line.Amount == 0);
+
+    private static Func<long, string, MeterValue?> Meters(SqliteConnection db, SqliteTransaction? tx) =>
+        (id, period) => MeterService.ValueIn(db, tx, id, period);
+
+    /// <summary>
+    /// The lines a schedule makes on a date, read only. Amounts are rounded to cents as saved.
+    /// 2.14: a metered line takes its meter's values for the month it bills (the schedule date's
+    /// month, or the one before), and its {month}/{year} and service dates are that month's.
+    /// </summary>
+    private static List<BuiltLine> Build(RecurringInvoice t, DateOnly d, Func<long, string, MeterValue?> meter)
     {
         var (from, through) = t.PeriodOf(d);
-        return new()
+        var result = new List<BuiltLine>();
+        foreach (var l in t.Lines.OrderBy(l => l.Position))
+        {
+            if (l.MeterId is not { } meterId)
+            {
+                result.Add(new BuiltLine(new InvoiceLine
+                {
+                    Description = PeriodText.Fill(l.Description, d),
+                    Quantity = l.Quantity,
+                    Amount = PyMath.Round(l.Amount, 2),
+                    ServiceStart = l.BillPeriod ? from : null,
+                    ServiceEnd = l.BillPeriod ? through : null,
+                }, null, null, null));
+                continue;
+            }
+            string period = MeterMonth.For(d, l.Meter?.Bills == MeterBills.Previous);
+            var v = meter(meterId, period);
+            DateOnly first = MeterMonth.First(period);
+            string? skip = v is null ? "missing" : !v.Meter.IsActive ? "off" : v.Billed ? "billed" : v.Waiting ? "waiting" : null;
+            result.Add(new BuiltLine(new InvoiceLine
+            {
+                Description = PeriodText.Fill(l.Description, first),
+                Quantity = v?.Quantity ?? 0,
+                Amount = PyMath.Round(v?.Amount ?? 0, 2),
+                ServiceStart = l.BillPeriod ? first : null,
+                ServiceEnd = l.BillPeriod ? MeterMonth.Last(period) : null,
+            }, meterId, period, skip, v?.InvoiceNumber));
+        }
+        return result;
+    }
+
+    /// <summary>Metered lines left off because their month is already taken, said once each.</summary>
+    private static List<string> LeftOff(IEnumerable<BuiltLine> built) => built
+        .Where(b => b.Skip is "billed" or "waiting")
+        .Select(b => $"{b.Line.Description} for {MeterMonth.Label(b.Period!)} was left off: " + (b.Skip == "billed"
+            ? $"that month was already billed{(b.Where is { } n ? " on " + n : "")}."
+            : "that month is on an invoice waiting for approval."))
+        .ToList();
+
+    private static Invoice ToInvoice(RecurringInvoice t, DateOnly d, string number, IEnumerable<InvoiceLine> lines) => new()
     {
         InvoiceNumber = number,
         CustomerId = t.CustomerId,
@@ -595,16 +762,8 @@ public sealed class RecurringInvoiceService
         Term1 = t.Term1 ?? "",
         Term2 = t.Term2 ?? "",
         Customer = t.Customer,
-        Lines = t.Lines.OrderBy(l => l.Position).Select(l => new InvoiceLine
-        {
-            Description = PeriodText.Fill(l.Description, d),
-            Quantity = l.Quantity,
-            Amount = PyMath.Round(l.Amount, 2),
-            ServiceStart = l.BillPeriod ? from : null,
-            ServiceEnd = l.BillPeriod ? through : null,
-        }).ToList(),
+        Lines = lines.ToList(),
     };
-    }
 
     private static void RequireNext(RecurringInvoice t, DateOnly date)
     {
@@ -629,6 +788,19 @@ public sealed class RecurringInvoiceService
             t.Lines = lines[t.Id].ToList();
             t.Customer = customers.GetValueOrDefault(t.CustomerId);
         }
+        // 2.14: a metered line stands at its meter's defaults (0 while the meter is off), so the
+        // schedule's total, MRR and the edit form follow the meter, not what was saved on the line.
+        var meterIds = all.SelectMany(t => t.Lines).Where(l => l.MeterId is not null).Select(l => l.MeterId!.Value).Distinct().ToList();
+        if (meterIds.Count > 0)
+        {
+            var meters = MeterService.LoadMeters(db, tx, "id IN @meterIds", new { meterIds }).ToDictionary(m => m.Id);
+            foreach (var l in all.SelectMany(t => t.Lines).Where(l => l.MeterId is not null))
+            {
+                l.Meter = meters.GetValueOrDefault(l.MeterId!.Value);
+                l.Quantity = l.Meter?.DefaultQuantity ?? 0;
+                l.Amount = l.Meter is { IsActive: true } m ? m.DefaultAmount : 0;
+            }
+        }
         return all
             .OrderBy(t => t.Customer?.Name ?? "", StringComparer.OrdinalIgnoreCase)
             .ThenBy(t => t.Id)
@@ -638,8 +810,8 @@ public sealed class RecurringInvoiceService
     private static void SaveLines(SqliteConnection db, SqliteTransaction tx, long id, IReadOnlyList<InvoiceLineDraft> lines)
     {
         for (int i = 0; i < lines.Count; i++)
-            db.Execute("INSERT INTO recurring_invoice_lines (recurring_id, position, description, quantity, amount, bill_period) VALUES (@id, @i, @Description, @Quantity, @Amount, @BillPeriod)",
-                new { id, i, lines[i].Description, lines[i].Quantity, lines[i].Amount, lines[i].BillPeriod }, tx);
+            db.Execute("INSERT INTO recurring_invoice_lines (recurring_id, position, description, quantity, amount, bill_period, meter_id) VALUES (@id, @i, @Description, @Quantity, @Amount, @BillPeriod, @MeterId)",
+                new { id, i, lines[i].Description, lines[i].Quantity, lines[i].Amount, lines[i].BillPeriod, lines[i].MeterId }, tx);
     }
 
     /// <summary>On resuming, dates before today are treated as already handled.</summary>
@@ -676,12 +848,40 @@ public sealed class RecurringInvoiceService
         // A row with no description and no amount is an empty row left in the line builder.
         var lines = (d.Lines ?? Array.Empty<InvoiceLineDraft>())
             .Select(l => l with { Description = (l.Description ?? "").Trim() })
-            .Where(l => l.Description.Length > 0 || l.Amount != 0)
+            .Where(l => l.Description.Length > 0 || l.Amount != 0 || l.MeterId is not null)
             .ToList();
+        lines = CheckMetered(checks, d, current, lines);
         if (lines.Any(l => l.Description.Length > 500)) checks.Add("lines", "A line description cannot be longer than 500 characters.");
         checks.ThrowIfAny();
         if (lines.Count == 0) throw new UserFacingException("At least one line item is required.");
         return d with { Notes = d.Notes ?? "", Term1 = d.Term1 ?? "", Term2 = d.Term2 ?? "", Lines = lines };
+    }
+
+    /// <summary>
+    /// 2.14. Metered lines: monthly schedules only, each meter once, the schedule's own customer's
+    /// meters, and a meter on one schedule only (so no month can be claimed by two). A metered line
+    /// left without a description takes the meter's.
+    /// </summary>
+    private List<InvoiceLineDraft> CheckMetered(Checks checks, RecurringInvoiceDraft d, RecurringInvoice? current, List<InvoiceLineDraft> lines)
+    {
+        if (!lines.Any(l => l.MeterId is not null)) return lines;
+        if (d.Interval != BillingInterval.Month) checks.Add("lines", "Metered lines need a monthly schedule. Remove them, or bill monthly.");
+        if (lines.Where(l => l.MeterId is not null).GroupBy(l => l.MeterId).Any(g => g.Count() > 1)) checks.Add("lines", "Each meter can be on only one line.");
+        var ids = lines.Where(l => l.MeterId is not null).Select(l => l.MeterId!.Value).Distinct().ToList();
+        long currentId = current?.Id ?? 0;
+        var (meters, elsewhere) = _db.Run(db => (
+            MeterService.LoadMeters(db, null, "id IN @ids", new { ids }).ToDictionary(m => m.Id),
+            db.Query<long>("SELECT DISTINCT meter_id FROM recurring_invoice_lines WHERE meter_id IN @ids AND recurring_id <> @currentId", new { ids, currentId }).ToHashSet()));
+        foreach (long id in ids)
+        {
+            if (!meters.TryGetValue(id, out var m)) checks.Add("lines", "A metered line's meter no longer exists. Remove that line.");
+            else if (d.CustomerId is { } cid && m.CustomerId != cid)
+                checks.Add("lines", $"'{m.Description}' is a meter of {m.Customer?.Name ?? "another customer"}. Metered lines must use this customer's meters.");
+            else if (elsewhere.Contains(id))
+                checks.Add("lines", $"'{m.Description}' is already on another recurring invoice. A meter can be on one recurring invoice only.");
+        }
+        return lines.Select(l => l.MeterId is { } mid && l.Description.Length == 0 && meters.TryGetValue(mid, out var m)
+            ? l with { Description = m.Description } : l).ToList();
     }
 
     private string CustomerName(long id) =>

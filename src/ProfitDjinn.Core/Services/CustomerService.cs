@@ -78,6 +78,7 @@ public sealed class CustomerService
         if (StripeLinks.OpenInvoiceNumbers(db, tx, id) is { Count: > 0 } open)
             throw new UserFacingException($"{name} has {(open.Count == 1 ? "an invoice" : "invoices")} waiting to be paid in Stripe ({string.Join(", ", open)}). Void {(open.Count == 1 ? "it" : "them")} in Stripe first, then delete the customer.");
         StripeLinks.ForgetInvoices(db, tx, "customer_id = @id", new { id });
+        MeterService.ForgetInvoices(db, tx, "customer_id = @id", new { id });
         StripeLinks.ForgetCustomer(db, tx, id);
         InvoiceService.DeleteLines(db, tx, "invoice_id IN (SELECT id FROM invoices WHERE customer_id = @id)", new { id });
         BankService.UnlinkInvoicePayments(db, tx, "invoice_id IN (SELECT id FROM invoices WHERE customer_id = @id)", new { id });
@@ -88,6 +89,7 @@ public sealed class CustomerService
         RecurringInvoiceService.DeleteSchedules(db, tx, "customer_id = @id", new { id });
         // 2.13: a draft keeps its own customer, which can differ from its schedule's after an edit.
         RecurringInvoiceService.DeletePendingFor(db, tx, "customer_id = @id", new { id });
+        MeterService.DeleteForCustomer(db, tx, id);
         db.Execute("DELETE FROM invoices WHERE customer_id = @id", new { id }, tx);
         db.Execute("DELETE FROM work_orders WHERE customer_id = @id", new { id }, tx);
         db.Execute("DELETE FROM customers WHERE id = @id", new { id }, tx);
