@@ -184,6 +184,12 @@ try {
     Wait-Like "Pending invoice for Approval Lawn Co saved*" | Out-Null
     Wait-For "`$175.00" | Out-Null
   }
+  Step "Preview shows the draft with no Save PDF or Print" {
+    Click "Preview"
+    Wait-For "Close" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    if ((Find-All "Save PDF").Count -ne 0 -or (Find-All "Print" ([System.Windows.Automation.ControlType]::Button)).Count -ne 0) { throw "A pending invoice can be saved or printed." }
+    Click "Close"
+  }
   Step "Approve & Send sends it with Stripe" {
     Click "Approve & Send"
     Wait-For "Approve and send this invoice?" | Out-Null

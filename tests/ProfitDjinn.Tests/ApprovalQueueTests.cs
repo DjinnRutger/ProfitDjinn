@@ -240,6 +240,25 @@ public class ApprovalQueueTests
     }
 
     [Fact]
+    public void A_draft_left_with_an_old_customer_goes_when_that_customer_is_deleted()
+    {
+        var c = Open(new DateOnly(2026, 12, 15));
+        long old = Customer(c.Store, "Old Owner LLC"), now = Customer(c.Store, "New Owner LLC");
+        long id = Schedule(c, old, new DateOnly(2026, 12, 1));
+        c.R.GenerateDue();
+        var t = c.R.Get(id);
+        c.R.Update(id, new RecurringInvoiceDraft(now, t.Interval, t.StartDate, t.DayOfMonth, t.EndDate, t.Notes ?? "", t.Term1 ?? "", t.Term2 ?? "",
+            true, t.Lines.Select(l => new InvoiceLineDraft(l.Description, l.Quantity, l.Amount)).ToList(), RequireApproval: true));
+        Assert.Equal(old, Assert.Single(c.R.ListPending()).CustomerId);   // the draft was made for the old customer
+
+        c.Store.Customers.Delete(old);
+
+        Assert.Empty(c.R.ListPending());
+        Assert.Equal(0, Count(c.Store, "SELECT COUNT(*) FROM pending_invoice_lines"));
+        Assert.Single(c.R.List());
+    }
+
+    [Fact]
     public void A_1x_database_opens_with_the_queue_and_keeps_its_own_tables()
     {
         var store = new Store(Fixture.CopyOf("parity.db"), () => new DateOnly(2026, 10, 2));

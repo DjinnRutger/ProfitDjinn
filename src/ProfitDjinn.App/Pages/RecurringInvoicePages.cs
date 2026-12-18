@@ -199,7 +199,7 @@ public sealed class RecurringInvoiceFormPage : AppPage
             schedule.Children.Add(_stripe);
             // 2.13: approval wins. Approve never sends; only Approve & Send does.
             var both = Ui.Muted("With approval required, nothing is sent automatically: use Approve & Send in Pending Approval.", 12.8)
-                .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(24, 4, 0, 0);
+                .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 8, 0, 0);   // the checkbox rows' gap
             void ShowBoth() => both.Visibility = _approval.IsChecked == true && _stripe.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
             _approval.Checked += (_, _) => ShowBoth(); _approval.Unchecked += (_, _) => ShowBoth();
             _stripe.Checked += (_, _) => ShowBoth(); _stripe.Unchecked += (_, _) => ShowBoth();

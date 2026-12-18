@@ -553,6 +553,9 @@ public sealed class RecurringInvoiceService
                     lines[i].MeterId, lines[i].MeterPeriod, lines[i].Edited }, tx);
     }
 
+    /// <summary>For other services' cascades (customer delete): drafts matching <paramref name="where"/> on pending_invoices.</summary>
+    internal static void DeletePendingFor(SqliteConnection db, SqliteTransaction tx, string where, object args) => DeletePending(db, tx, where, args);
+
     private static void DeletePending(SqliteConnection db, SqliteTransaction tx, string where, object args)
     {
         db.Execute($"DELETE FROM pending_invoice_lines WHERE pending_id IN (SELECT id FROM pending_invoices WHERE {where})", args, tx);
