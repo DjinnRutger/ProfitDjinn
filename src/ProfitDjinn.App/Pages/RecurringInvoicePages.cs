@@ -111,6 +111,7 @@ public sealed class RecurringInvoiceFormPage : AppPage
     private readonly DateBox _start, _end;
     private readonly TextBox _day, _notes, _term1, _term2;
     private readonly CheckBox _active;
+    private readonly CheckBox _approval;
     private readonly CheckBox? _stripe;
     private readonly LineBuilder _lines;
     private readonly TextBlock _summaryTotal = new() { FontWeight = FontWeights.Bold, FontSize = 24 };
@@ -145,7 +146,7 @@ public sealed class RecurringInvoiceFormPage : AppPage
         // `existing?.X ?? draft!.X`, which reached the null draft whenever a saved value was null,
         // e.g. no end date, and crashed the Edit page.)
         var d = existing is null ? draft! : new RecurringInvoiceDraft(existing.CustomerId, existing.Interval, existing.StartDate, existing.DayOfMonth,
-            existing.EndDate, existing.Notes ?? "", existing.Term1 ?? "", existing.Term2 ?? "", existing.IsActive, Array.Empty<InvoiceLineDraft>());
+            existing.EndDate, existing.Notes ?? "", existing.Term1 ?? "", existing.Term2 ?? "", existing.IsActive, Array.Empty<InvoiceLineDraft>(), existing.RequireApproval);
         var freqs = new List<Freq> { new(BillingInterval.Month, "Every month"), new(BillingInterval.Year, "Every year") };
         _frequency = new Dropdown { ItemsSource = freqs, SelectedIndex = d.Interval == BillingInterval.Year ? 1 : 0 };
         _start = Ui.DateBox(d.StartDate);
@@ -153,6 +154,14 @@ public sealed class RecurringInvoiceFormPage : AppPage
             .Also(b => { b.MaxLength = 2; b.Width = 80; b.HorizontalAlignment = HorizontalAlignment.Left; });
         _end = Ui.DateBox(d.EndDate);
         _active = new CheckBox { Content = "Active", IsChecked = d.IsActive, Margin = new Thickness(0, 4, 0, 0) };
+        // 2.13: each invoice waits in Pending Approval (Invoices page) until approved.
+        _approval = new CheckBox
+        {
+            Content = "Require approval before each invoice is created",
+            IsChecked = d.RequireApproval,
+            Margin = new Thickness(0, 8, 0, 0),
+            ToolTip = "Each invoice waits in Pending Approval on the Invoices page. You can check or change it, then approve it (it gets its number then), hold it or cancel it. Nothing is counted or sent before that.",
+        };
         _notes = Ui.TextArea(d.Notes, 56);
         _term1 = Ui.TextBox(d.Term1).Also(t => t.Style = Ui.Style("Input.Small"));
         _term2 = Ui.TextBox(d.Term2).Also(t => t.Style = Ui.Style("Input.Small"));
@@ -176,6 +185,7 @@ public sealed class RecurringInvoiceFormPage : AppPage
             (Ui.Star(), F("day_of_month", "On Day", _day, required: true).Also(f => f.Hint = "Shorter months use their last day.")),
             (Ui.Star(), F("end_date", "Ending", _end).Also(f => f.Hint = "Optional."))));
         schedule.Children.Add(_active);
+        schedule.Children.Add(_approval);
         // 2.10: only while Stripe is on. The customer must already be linked (checked on save).
         if (Store.Stripe.Enabled)
         {
@@ -187,6 +197,14 @@ public sealed class RecurringInvoiceFormPage : AppPage
                 ToolTip = "Each invoice this schedule creates is sent through Stripe with a pay-online link. The customer must be linked to Stripe first.",
             };
             schedule.Children.Add(_stripe);
+            // 2.13: approval wins. Approve never sends; only Approve & Send does.
+            var both = Ui.Muted("With approval required, nothing is sent automatically: use Approve & Send in Pending Approval.", 12.8)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 8, 0, 0);   // the checkbox rows' gap
+            void ShowBoth() => both.Visibility = _approval.IsChecked == true && _stripe.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            _approval.Checked += (_, _) => ShowBoth(); _approval.Unchecked += (_, _) => ShowBoth();
+            _stripe.Checked += (_, _) => ShowBoth(); _stripe.Unchecked += (_, _) => ShowBoth();
+            ShowBoth();
+            schedule.Children.Add(both);
         }
 
         _lines = new LineBuilder("No line items yet. Click Add Line to get started.", LineDates.Period);
@@ -302,17 +320,23 @@ public sealed class RecurringInvoiceFormPage : AppPage
 
         var draft = new RecurringInvoiceDraft(_customer.SelectedId, ((Freq)_frequency.SelectedItem).Value,
             _start.Date, day, _end.Date, _notes.Text, _term1.Text, _term2.Text, _active.IsChecked == true,
-            _lines.Rows.Select(InvoiceRows.ToDraft).ToList());
+            _lines.Rows.Select(InvoiceRows.ToDraft).ToList(), _approval.IsChecked == true);
 
         int past = 0;
         if (!Try(() => past = Store.RecurringInvoices.PreviewCount(draft, _id))) return;
         if (past > 0)
         {
-            string due = past == 1 && draft.StartDate == DateOnly.FromDateTime(DateTime.Today)
-                ? "The first invoice is due today, so saving this creates it now."
-                : $"The first date is in the past, so saving this creates {past} {(past == 1 ? "invoice" : "invoices")} now, one for each date through today, each with its own date and number.";
+            string n = past == 1 ? "invoice" : "invoices";
+            string due = draft.RequireApproval
+                ? (past == 1 && draft.StartDate == DateOnly.FromDateTime(DateTime.Today)
+                    ? "The first invoice is due today, so saving this puts it in Pending Approval now."
+                    : $"The first date is in the past, so saving this puts {past} {n} in Pending Approval now, one for each date through today. Nothing is created as an invoice until you approve it.")
+                : past == 1 && draft.StartDate == DateOnly.FromDateTime(DateTime.Today)
+                    ? "The first invoice is due today, so saving this creates it now."
+                    : $"The first date is in the past, so saving this creates {past} {n} now, one for each date through today, each with its own date and number.";
             bool go = await Shell.Confirm($"{due} Continue?",
-                $"Create {past} {(past == 1 ? "Invoice" : "Invoices")}", title: "Create invoices now?");
+                draft.RequireApproval ? "Save" : $"Create {past} {(past == 1 ? "Invoice" : "Invoices")}",
+                title: draft.RequireApproval ? "Queue invoices for approval?" : "Create invoices now?");
             if (!go) return;
         }
         Try(() =>

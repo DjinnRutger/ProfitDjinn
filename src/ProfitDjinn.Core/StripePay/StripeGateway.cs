@@ -106,6 +106,11 @@ public sealed class StripeGateway : IStripeGateway
 
     public StripeInvoiceRecord Invoice(string id) => Call("read the Stripe invoice", () => ToRecord(_client.V1.Invoices.Get(id)));
 
+    public IReadOnlyList<StripeLine> InvoiceLines(string invoiceId) => Call("read the Stripe invoice's lines", () =>
+        _client.V1.Invoices.LineItems.ListAutoPaging(invoiceId, new SN.InvoiceLineItemListOptions { Limit = 100 })
+            .Select(ToLine)
+            .ToList());
+
     public StripeInvoiceRecord Void(string id) => Call("void the Stripe invoice", () => ToRecord(_client.V1.Invoices.VoidInvoice(id)));
 
     public StripeInvoiceRecord MarkPaidOutOfBand(string id) => Call("mark the Stripe invoice paid", () =>
@@ -150,7 +155,27 @@ public sealed class StripeGateway : IStripeGateway
         c.Metadata is not null && c.Metadata.TryGetValue(LocalIdKey, out var v) && long.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out long id) ? id : null);
 
     private static StripeInvoiceRecord ToRecord(SN.Invoice i) =>
-        new(i.Id, i.Number, i.HostedInvoiceUrl, i.Status ?? "", i.Livemode, i.AmountRemaining);
+        new(i.Id, i.Number, i.HostedInvoiceUrl, i.Status ?? "", i.Livemode, i.AmountRemaining, i.LatestRevisionId, i.Total);
+
+    /// <summary>
+    /// 2.12. A Stripe line as ProfitDjinn sends one. Stripe gives every item a period; one whose
+    /// start and end are the same moment is Stripe's default, not service dates. ProfitDjinn sends a
+    /// single date as 12:00 to 13:00 UTC (<see cref="Period"/>), which reads back as that one day.
+    /// </summary>
+    private static StripeLine ToLine(SN.InvoiceLineItem li)
+    {
+        decimal? quantity = li.QuantityDecimal ?? li.Quantity;
+        decimal? unit = li.Pricing?.UnitAmountDecimal;
+        var line = quantity is not null && unit is not null
+            ? new StripeLine(li.Description ?? "", li.Amount, quantity, unit)
+            : new StripeLine(li.Description ?? "", li.Amount);
+        if (li.Period is { } p && p.End > p.Start)
+            line = line with { ServiceStart = UtcDay(p.Start), ServiceEnd = UtcDay(p.End) };
+        return line;
+    }
+
+    // Stripe.net reads Unix times as UTC; a Local value is converted, anything else taken as UTC.
+    private static DateOnly UtcDay(DateTime t) => DateOnly.FromDateTime(t.Kind == DateTimeKind.Local ? t.ToUniversalTime() : t);
 
     private static void Call(string what, Action work) => Call<object?>(what, () => { work(); return null; });
 

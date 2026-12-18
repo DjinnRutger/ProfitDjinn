@@ -289,7 +289,7 @@ public class StripeTests
     // ------------------------------------------------------------------ guards while open
 
     [Fact]
-    public void Lines_customer_and_delete_are_locked_while_open_in_stripe_but_notes_are_not()
+    public void Customer_and_delete_are_locked_while_open_in_stripe_and_lines_are_marked_changed()
     {
         var e = Open();
         long c = Linked(e);
@@ -303,9 +303,16 @@ public class StripeTests
         e.S.Invoices.Update(inv, Edit(c, "Gate code 1234", new InvoiceLineDraft("Lawn care", 1, 150)));
         Assert.Equal("Gate code 1234", e.S.Invoices.Get(inv).Notes);
 
+        Assert.False(e.S.Stripe.InvoiceLink(inv)!.Data.ChangedHere);   // notes do not go to Stripe
+
         Assert.Contains("Void it in Stripe first", Assert.Throws<UserFacingException>(() =>
-            e.S.Invoices.Update(inv, Edit(c, "", new InvoiceLineDraft("Lawn care", 1, 175)))).Message);
-        Assert.Throws<UserFacingException>(() => e.S.Invoices.Update(inv, Edit(other, "", new InvoiceLineDraft("Lawn care", 1, 150))));
+            e.S.Invoices.Update(inv, Edit(other, "", new InvoiceLineDraft("Lawn care", 1, 150)))).Message);
+        // 2.12: lines may change; the Stripe copy is marked changed and no pay link is given out.
+        var saved = e.S.Invoices.Update(inv, Edit(c, "", new InvoiceLineDraft("Lawn care", 1, 175)));
+        Assert.Contains("Stripe still asks for the old amount", saved.Message);
+        Assert.True(e.S.Stripe.InvoiceLink(inv)!.Data.ChangedHere);
+        Assert.Null(e.S.Stripe.PaymentUrl(inv));
+        Assert.Equal(175.0, e.S.Invoices.Get(inv).Total);
         Assert.Throws<UserFacingException>(() => e.S.Invoices.Delete(inv));
         Assert.Throws<UserFacingException>(() => e.S.Invoices.RecordPayment(inv, 100, "check", "1", Today, ""));
         Assert.Throws<UserFacingException>(() => e.S.Customers.Delete(c));

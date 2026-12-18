@@ -34,7 +34,7 @@ setting values forward. Keep it: existing databases depend on it.
     `Table` (Bootstrap table look), `LineBuilder`, `SuggestBox`, `BarChart`, `DoughnutChart`.
   - `Themes/`: `Theme.Light/Dark/Terminal.xaml` (same keys each) and `Controls.xaml`.
     `ThemeManager` swaps them and derives the brand brushes from `primary_color`.
-- `tests/ProfitDjinn.Tests`: xUnit, 139 tests including the parity tests.
+- `tests/ProfitDjinn.Tests`: xUnit, 272 tests including the parity tests (2.13).
 - `docs/port-spec.md` (behaviour) and `docs/design-spec.md` (look). "Fixed in 2.0" in the
   port spec lists every 1.x bug deliberately not copied. Read them before changing a screen.
 
@@ -160,7 +160,9 @@ tables (`vendors`, `expense_categories`, `expenses`, `expense_payments`, `expens
 - **Pinned bar:** `AppPage.PinnedBar` is shown by the shell above the footer, outside the
   scroll area. Settings uses it for "unsaved changes"; `CanLeaveAsync` asks before leaving.
 - **`Ui.Stack` overwrites each child's top margin with the gap.** Put spacing in a wrapper's
-  padding, not in the child's margin, or it disappears.
+  padding, not in the child's margin, or it disappears. It spaces only the children passed to it:
+  a child `Children.Add`ed later gets no gap (the Backup cards and the invoice page's Online
+  Payment card touched for that reason until 2.12). Build the list first, or use `Ui.Row`.
 - **Update check** (`Services/UpdateService.cs`): GitHub API `releases/latest` for the public
   repo, once a day at start, only while `update_check_enabled` is on. The answer is stored in
   settings; `MainWindow.ShowUpdateBadge` draws the footer badge from it, and only github.com
@@ -353,7 +355,8 @@ not `Stripe`, which clashes with Stripe.net; the gateway aliases the SDK as `SN`
 - **Idempotency keys** are `pd-{install}-{kind}-{id}-{hash(created_at+number)}-{attempt}`: SQLite
   reuses a freed row id, so the id alone could replay an old invoice's create.
 - **A finalized Stripe invoice cannot change.** While one is open, `StripeLinks.RequireNotOpen`
-  refuses: line or customer edits, invoice delete, customer delete, a partial payment or credit.
+  refuses: customer edits, invoice delete, customer delete, a partial payment or credit. Line
+  edits are allowed since 2.12 and mark the link `ChangedHere` (see 2.12).
   A full hand payment is allowed and the next sync marks the Stripe invoice `paid_out_of_band`.
   Void in Stripe clears the way (the voided link's `local_id` goes NULL so Send Again works).
 - **Every path that deletes invoices, payments, customers or schedules cleans its links**
@@ -402,6 +405,76 @@ not `Stripe`, which clashes with Stripe.net; the gateway aliases the SDK as `SN`
 - A paid invoice gets a green "PAID" under the date and a "Paid in full on <date> by <methods>"
   line. The Stripe "Pay online" block prints only while a balance is due (`ShowsPayOnline`).
 - Long payment lists page-break row by row. Tests: `InvoicePdfPaymentTests`.
+
+## 2.12: review batch (settings, PIN, Stripe sync both ways)
+
+- **Settings** hides the Work Orders and Purchase Orders sections while those features are off
+  (the NavItem is still built: `ShowSection` reads its `Tag`). A `settings:<hidden>` route falls
+  back to the first section.
+- **App PIN:** `AppPassword.Problem` accepts 8+ characters or 4 to 8 ASCII digits (`IsPin`); same
+  PBKDF2 hash and setting, no new settings row. The lock screen waits 5 s from the third wrong
+  entry in a row, +5 s each, up to 30 s (`LockScreen.WaitSeconds`), and says so.
+- **New Customer > Add Customer to Stripe** (shown only while Stripe is on; ticked by default):
+  saved first, then `StripeUi.AddNewCustomerAsync` creates the Stripe customer, or opens the Link
+  dialog on a Likely+ match. Never on Edit. `ChooseCustomerNoticeAsync` returns its notice so
+  callers can `Reload(notice)`: `MainWindow.Show` clears notices shown before a reload.
+- **Pull (Dashboard edits):** editing a sent invoice in the Stripe Dashboard voids it and issues
+  a revision (`latest_revision`). `SyncInvoice` follows it (up to 10 hops) in `FollowRevision`:
+  the link moves to the revision (old row `local_id` NULL), payments come from it, and its lines
+  are copied through `InvoiceService.ReplaceLinesIn` only when they add up to Stripe's total and
+  the invoice was not also changed here. `StripeLines.FromStripe` drops our credit/payments items
+  and every trailing "Rounding" item, keeps a local line whose item `StripeLines.Same` as sent
+  (Stripe reads every item back with quantity and unit price; totals of quantity items are not
+  compared), and keeps zero-amount lines. Pre-2.12 void links are checked once
+  (`RevisionChecked`). Never in a sync: create, void or send (only `MarkPaidOutOfBand` as before).
+- **Push (local edits):** `InvoiceService.Update` sets `ChangedHere` on an open link when lines
+  change (`SameLines` includes service dates). `PayUrl`/`PaymentUrl` return null while it is set.
+  `StripeService.PushChanges` is the only thing that voids for a change; it runs only from
+  `StripeUi.OfferPushAsync`, after the confirm, from the Sync buttons on Invoices, the invoice card
+  and the customer card (not Settings' Sync Now, not start-up or the timer). It syncs the invoice
+  first, stops if paid or revised, runs `PrepareSend` (every send refusal) before the void, then
+  calls `SendInvoice`. **Keep every send going through `PrepareSend` + `SendInvoice`:** that is
+  where an approval step (review request 10) can sit.
+- `Sync(only)` and `SyncCustomer(id)` scope a sync; `StripeSyncResult.WasBusy` when another
+  runs; `Revised` (news, shown by background syncs too) and `ChangedHere` (ids and both amounts).
+  An invoice edited on both sides is left out of `ChangedHere` for that run.
+- The pretend Stripe reads flat items back as 1 x total like Stripe, and `Revise(...)` acts like a
+  Dashboard edit. `StripeLiveTests` makes a real revision (`from_invoice` + finalize).
+- Card buttons are one wrapping row (`StripeUi.ButtonRow`); shortened labels (Copy, Sync, Void)
+  carry the full name as tooltip and accessible name (`Named`), which the smoke tests click.
+
+## 2.13: approval queue (review request 10, part 1)
+
+A recurring invoice with **Require approval** (`recurring_invoices.require_approval`, guarded
+`ALTER`) makes a pending invoice for each date instead of an invoice. Meters and metered lines
+(the rest of request 10) come later; nothing here depends on them.
+
+- **Pending invoices are not invoices.** Tables `pending_invoices` (unique `(recurring_id, date)`)
+  and `pending_invoice_lines`; never in 1.x's `invoices`, because 1.x sums every invoice into
+  receivables. So no figure, list, PDF or Stripe sync sees a draft, and no number is used until
+  approval. `pending_invoice_lines.meter_id/meter_period/edited` are reserved for metered lines.
+- **The date is used up when the draft is made** (`DraftIn`): run row with `invoice_id` NULL and
+  `generated_through`, exactly as `IssueIn` does for an invoice. `Approve` fills in the run's
+  `invoice_id`; `Cancel` deletes the draft and keeps the run row, so the date is never made again.
+  A NULL `invoice_id` run row now means deleted invoice, cancelled draft, or a draft still waiting:
+  check `pending_invoices` before reading it as "deleted".
+- `Approve` writes through `WriteInvoice`, the same writer as `IssueIn`: next number, the queue's
+  date (scheduled date unless edited) and lines. `ApproveMany` skips held drafts and reports
+  inactive customers without stopping. `UpdatePending` marks every line `Edited` and drops meter
+  links: the metered-lines work must change that (comment in the code).
+- **Approve never sends.** `RecurringInvoiceRun.Pending` is separate from `Created`, so
+  `SendIssued` (auto-send) never sees a draft. Only Approve & Send reaches Stripe, through
+  `StripeService.SendApproved`, which sends every invoice given (no auto-send filter) after the
+  approval is committed; a refusal leaves the invoice approved and is reported.
+- `Issue` refuses an approval schedule; `CreateForReview` is its early counterpart. The Upcoming row
+  and page show Create for Review and hide Print / PDF (the preview prints "DRAFT" for the number).
+- Screens: `Pages/PendingInvoicePages.cs` (`PendingUi` actions shared by the list, the Invoices
+  card and the detail page; `PendingInvoicesPage` paged with tick boxes; `PendingInvoicePage`;
+  `PendingInvoiceFormPage`). Routes `pendinginvoices`, `pendinginvoice:id`, `editpendinginvoice:id`.
+- Start-up names drafts made in that run (`Summarize`, wording unchanged for normal schedules) and,
+  separately, drafts still waiting from earlier days. No settings row added (ParityTests stays 24).
+- Smoke: `tools/Smoke/Smoke-Approval.ps1`. Card titles are not UI Automation names: wait on a
+  button or a TextBlock instead.
 
 ## 1.x reference (Flask, in legacy/)
 

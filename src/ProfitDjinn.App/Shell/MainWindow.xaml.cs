@@ -628,6 +628,11 @@ public partial class MainWindow : Window
             var run = Store.RecurringInvoices.GenerateDue();
             if (RecurringInvoiceService.Summarize(run) is { } invoices) notices.Add(invoices);
             _issuedAtStart = run.Created;
+            // 2.13: invoices left waiting from an earlier day are named at every start, not only the day they were made.
+            var (waiting, held) = Store.RecurringInvoices.PendingCount();
+            int older = waiting - run.Pending.Count;
+            if (older > 0)
+                notices.Add(Notice.Info($"{older} recurring {(older == 1 ? "invoice is" : "invoices are")} still waiting for approval{(held > 0 ? $" ({held} on hold)" : "")}. See Pending Approval on Invoices."));
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UserFacingException)
         {

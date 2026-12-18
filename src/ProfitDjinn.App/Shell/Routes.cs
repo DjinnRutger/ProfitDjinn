@@ -36,6 +36,10 @@ public static class Routes
     public static Func<AppPage> EditRecurringInvoice(MainWindow s, long id) => () => new RecurringInvoiceFormPage(s, id, null);
     /// <summary>A schedule's upcoming invoice, shown like an invoice. Without a date, its next one.</summary>
     public static Func<AppPage> Upcoming(MainWindow s, long recurringId, DateOnly? date = null) => () => new UpcomingInvoicePage(s, recurringId, date);
+    // 2.13: the approval queue.
+    public static Func<AppPage> PendingInvoices(MainWindow s, int page = 1) => () => new PendingInvoicesPage(s, page);
+    public static Func<AppPage> PendingInvoice(MainWindow s, long id) => () => new PendingInvoicePage(s, id);
+    public static Func<AppPage> EditPendingInvoice(MainWindow s, long id) => () => new PendingInvoiceFormPage(s, id);
 
     // 2.5: work orders can be switched off (Settings > Features); these then open the Dashboard.
     private static Func<AppPage> Wo(MainWindow s, Func<AppPage> open) => () => s.Store.WorkOrders.Enabled ? open() : new DashboardPage(s);
@@ -125,6 +129,8 @@ public static class Routes
                 "newrecurringinvoice" => NewRecurringInvoice(s, id),
                 "editrecurringinvoice" => EditRecurringInvoice(s, id),
                 "upcoming" => Upcoming(s, id),
+                "pendinginvoice" => PendingInvoice(s, id),
+                "editpendinginvoice" => EditPendingInvoice(s, id),
                 "bankaccount" => BankAccount(s, id),
                 "reconcile" => Reconcile(s, id),
                 _ => Dashboard(s),
@@ -154,6 +160,7 @@ public static class Routes
         "newexpense" => NewExpense(s),
         "recurring" => Recurring(s),
         "recurringinvoices" => RecurringInvoices(s),
+        "pendinginvoices" => PendingInvoices(s),
         "banking" => Banking(s),
         "newrecurringinvoice" => NewRecurringInvoice(s),
         "newrecurring" => NewRecurring(s),

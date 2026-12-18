@@ -30,6 +30,11 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
   and Print, PDF or **Issue Now** to send it early (it keeps its scheduled date). **Skip**
   passes on one date. A line can print the period it bills as its service dates. The
   Dashboard counts the invoices due in the next 30 days.
+- **Approval before invoicing** (2.13): tick **Require approval** on a recurring invoice and each
+  one waits under **Pending Approval** on the Invoices page instead of being created. Check it,
+  change its date, lines or notes, then **Approve** (it gets its number then; nothing is sent),
+  **Approve & Send** (with Stripe on), **Hold** it out of **Approve Selected**, or **Cancel** that
+  date. A waiting invoice counts in no total or report.
 - **Revenue**: collected revenue by month or year, by customer, and your top ten customers
   over the last 12 months.
 - **Items**: a price list for quick-adding common lines.
@@ -89,10 +94,19 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
     Payment intents, Charges and Balance transactions (taken from Stripe's API reference; the
     beta was tested with a full test-mode secret key, not yet with a restricted one). A test key (`rk_test_...`) works with
     Stripe's test mode and moves no real money.
-  - Once sent, the Stripe invoice cannot change, so ProfitDjinn refuses to change its lines or
-    customer, delete it, or take a partial payment or credit on it until you **Void in Stripe**
-    (and send again). Paying it in full by cash or check here tells Stripe it was paid, so the
-    customer is not chased.
+  - **Changing a sent invoice.** A Stripe invoice cannot change once sent. You can still change
+    its lines here: the invoice page then shows "Changed here", and **Sync with Stripe** (on the
+    invoice, its customer or the Invoices list) asks before it voids the Stripe copy and sends the
+    new version, so Stripe emails the customer a new link. If the customer already paid the old
+    one, that payment is recorded and nothing is sent again; **Send Again** asks for what is
+    left. The automatic syncs never void or send anything. Its customer, deleting it, and a
+    partial payment or credit still wait until you **Void in Stripe**. Paying it in full by cash
+    or check here tells Stripe it was paid, so the customer is not chased.
+  - **Edited in the Stripe Dashboard.** Stripe replaces an edited invoice with a new one. Sync
+    follows it, collects its payments, and copies its lines here when they add up to what Stripe
+    asks for (not if Stripe added tax or a discount: then the notice says so).
+  - **Sync buttons.** The invoice page's Online Payment card and the customer page's Stripe card
+    each have a Sync button for just that invoice or customer.
 - **Settings** is grouped into sections (Business, Features, Invoices, Purchase Orders, Work Orders, Expenses,
   Online Payments, Appearance, Security, Backup, Updates). Changes are saved with the **Save Changes** bar that
   appears at the bottom when you change something.

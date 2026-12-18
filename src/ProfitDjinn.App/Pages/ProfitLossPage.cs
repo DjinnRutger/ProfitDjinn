@@ -52,7 +52,7 @@ public sealed class ProfitLossPage : AppPage
         var cash = Ui.Button("Cash", basis == ProfitBasis.Cash ? "Btn.Primary" : "Btn.OutlineSecondary", "cash-stack",
             () => Shell.Navigate(Routes.Profit(Shell, r.Year, ProfitBasis.Cash)), small: true);
         var accrual = Ui.Button("Accrual", basis == ProfitBasis.Accrual ? "Btn.Primary" : "Btn.OutlineSecondary", "receipt",
-            () => Shell.Navigate(Routes.Profit(Shell, r.Year, ProfitBasis.Accrual)), small: true).Margin(4, 0, 0, 0);
+            () => Shell.Navigate(Routes.Profit(Shell, r.Year, ProfitBasis.Accrual)), small: true);
         string explain = basis == ProfitBasis.Cash
             ? "Income is money received and expenses are money paid, on the day each happened. Most small businesses file this way."
             : "Income is invoiced and expenses are incurred on their own dates, whether or not they have been paid.";
@@ -65,7 +65,7 @@ public sealed class ProfitLossPage : AppPage
             Ui.Button("PDF", "Btn.OutlinePrimary", "file-earmark-pdf", ExportPdf, small: true));
         DockPanel.SetDock(exports, Dock.Right);
         toolbar.Children.Add(exports);
-        toolbar.Children.Add(Ui.Row(0, cash, accrual));
+        toolbar.Children.Add(Ui.Row(8, cash, accrual));   // the export buttons' 8px gap
         var explainLine = new Border { Padding = new Thickness(0, 10, 0, 0), Child = Ui.Muted(explain, 13).Also(t => t.TextWrapping = TextWrapping.Wrap) };
         page.Children.Add(Ui.Card(Ui.Stack(0, toolbar, explainLine), bodyPadding: new Thickness(16)).Margin(0, 0, 0, 24));
 

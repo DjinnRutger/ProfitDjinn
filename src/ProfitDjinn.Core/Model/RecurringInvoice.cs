@@ -37,6 +37,9 @@ public sealed class RecurringInvoice
     public string CollectionMethod { get; set; } = Model.CollectionMethod.SendInvoice;
     public bool IsActive { get; set; } = true;
 
+    /// <summary>2.13. Each invoice waits in the Pending Approval queue instead of being created.</summary>
+    public bool RequireApproval { get; set; }
+
     /// <summary>The last date invoices were created up to. Nothing on or before it is ever created again.</summary>
     public DateOnly? GeneratedThrough { get; set; }
     public string? CreatedAt { get; set; }

@@ -18,6 +18,9 @@ public sealed class CustomerFormPage : AppPage
     private readonly TextBox _nameBox, _attn, _phone, _email, _address, _city, _state, _zip, _notes;
     private readonly CheckBox _active;
 
+    /// <summary>2.12: New Customer only, while Stripe is on: also add the customer to Stripe after saving.</summary>
+    private readonly CheckBox? _addToStripe;
+
     public override string NavKey => "customers";
 
     public override IReadOnlyList<Crumb> Crumbs
@@ -47,6 +50,9 @@ public sealed class CustomerFormPage : AppPage
         _zip = Ui.TextBox(c.ZipCode);
         _notes = Ui.TextArea(c.Notes, 80);
         _active = new CheckBox { Content = "Active", IsChecked = c.IsActive };
+        if (id is null && Store.Stripe.Enabled)
+            _addToStripe = new CheckBox { Content = "Add Customer to Stripe", IsChecked = true,
+                ToolTip = "After saving, the customer is created in Stripe too. If Stripe already has someone similar, you choose whether to link to them instead." };
 
         var grid = new StackPanel();
         grid.Children.Add(F("name", "Company / Name", _nameBox, required: true));
@@ -55,7 +61,8 @@ public sealed class CustomerFormPage : AppPage
         grid.Children.Add(F("address", "Address", _address));
         grid.Children.Add(Ui.Columns(16, (Ui.Star(2), F("city", "City", _city)), (Ui.Star(), F("state", "State", _state)), (Ui.Star(), F("zip_code", "ZIP", _zip))));
         grid.Children.Add(F("notes", "Notes", _notes));
-        grid.Children.Add(_active);
+        // 16px: the gap between this form's columns.
+        grid.Children.Add(_addToStripe is null ? _active : Ui.Row(16, _active, _addToStripe).Also(r => r.HorizontalAlignment = HorizontalAlignment.Left));
         grid.Children.Add(new Border { Style = Ui.Style("Rule"), Margin = new Thickness(0, 24, 0, 24) });
         grid.Children.Add(Ui.Row(8,
             Ui.Button("Save Customer", "Btn.Primary", "check-lg", Save),
@@ -98,6 +105,8 @@ public sealed class CustomerFormPage : AppPage
             {
                 var created = Store.Customers.Create(draft);
                 Shell.Navigate(Routes.Customer(Shell, created.Id), created.Notice);
+                // Saved first, so a Stripe problem never loses the customer.
+                if (_addToStripe?.IsChecked == true) _ = StripeUi.AddNewCustomerAsync(Shell, created.Id);
             }
         });
     }

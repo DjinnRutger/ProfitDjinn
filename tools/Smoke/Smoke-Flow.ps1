@@ -264,6 +264,7 @@ try {
     Wait-For "Settings saved." | Out-Null
     Start-Sleep -Milliseconds 500
     if ((Find-All "Work Orders" ([System.Windows.Automation.ControlType]::Button)).Count -ne 0) { throw "Work Orders is still in the sidebar." }
+    if ((Find-All "Work Orders settings" ([System.Windows.Automation.ControlType]::Button)).Count -ne 0) { throw "The Work Orders settings section is still listed." }
   }
   Step "switch the Revenue report and Service items off" {
     Click "Features settings"

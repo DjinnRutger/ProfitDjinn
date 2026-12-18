@@ -30,26 +30,111 @@ public static class StripeLines
         if (due < MinimumCents)
             throw new UserFacingException($"Invoice {invoice.InvoiceNumber} owes ${PyMath.Money(invoice.BalanceDue)}. Stripe cannot collect less than $0.50, so record this payment by hand instead.");
 
-        var lines = new List<StripeLine>();
-        foreach (var l in invoice.Lines)
+        var lines = ItemLines(invoice).Select(p => p.Item).ToList();
+        if (Cents(invoice.CreditApplied) is var credit and > 0)
+            lines.Add(new StripeLine(CreditText, -credit));
+        if (Cents(invoice.AmountPaid) is var paid and > 0)
+            lines.Add(new StripeLine(PaidText, -paid));
+
+        long sum = lines.Sum(l => l.AmountCents);
+        if (sum != due) lines.Add(new StripeLine(RoundingText, due - sum));
+        return lines;
+    }
+
+    // The items ProfitDjinn adds itself, which are not invoice lines.
+    public const string CreditText = "Account credit applied";
+    public const string PaidText = "Payments received";
+    public const string RoundingText = "Rounding";
+
+    /// <summary>2.12. True for a credit or payments item ProfitDjinn added, not an invoice line.
+    /// (The rounding item is recognised by place: it is always the last.)</summary>
+    public static bool IsOurs(StripeLine l) =>
+        (l.Description == CreditText || l.Description == PaidText) && l.AmountCents < 0;
+
+    /// <summary>
+    /// 2.12. True when a Stripe item is the item a line was sent as. Stripe reads every item back
+    /// with a quantity and unit price (a flat one as 1 x its total) and works the total out itself,
+    /// so the total is not compared for a quantity item (any part-cent difference is the rounding item).
+    /// </summary>
+    public static bool Same(StripeLine stripe, StripeLine sent) =>
+        stripe.Description == sent.Description
+        && (stripe.Quantity ?? 1m) == (sent.Quantity ?? 1m)
+        && (stripe.UnitCents ?? stripe.AmountCents) == (sent.UnitCents ?? sent.AmountCents)
+        && stripe.ServiceStart == sent.ServiceStart
+        && (stripe.ServiceEnd ?? stripe.ServiceStart) == (sent.ServiceEnd ?? sent.ServiceStart);
+
+    /// <summary>Each invoice line that goes to Stripe (zero-amount lines do not), with the item it becomes.</summary>
+    public static List<(int Index, StripeLine Item)> ItemLines(Invoice invoice)
+    {
+        var items = new List<(int, StripeLine)>();
+        for (int i = 0; i < invoice.Lines.Count; i++)
         {
+            var l = invoice.Lines[i];
             long cents = Cents(l.Amount);
             if (cents == 0) continue;
             var line = UnitCents(l, cents) is { } unit
                 ? new StripeLine(Describe(l, withQuantity: false), cents, (decimal)l.Quantity, unit)
                 : new StripeLine(Describe(l, withQuantity: true), cents);
             if (HasPeriod(l)) line = line with { ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd ?? l.ServiceStart };
-            lines.Add(line);
+            items.Add((i, line));
         }
-        if (Cents(invoice.CreditApplied) is var credit and > 0)
-            lines.Add(new StripeLine("Account credit applied", -credit));
-        if (Cents(invoice.AmountPaid) is var paid and > 0)
-            lines.Add(new StripeLine("Payments received", -paid));
-
-        long sum = lines.Sum(l => l.AmountCents);
-        if (sum != due) lines.Add(new StripeLine("Rounding", due - sum));
-        return lines;
+        return items;
     }
+
+    /// <summary>
+    /// 2.12. The invoice's lines rebuilt from a Stripe invoice edited in the Stripe Dashboard.
+    /// The items ProfitDjinn added (<see cref="IsOurs"/>) are left out. An item that is exactly what
+    /// a ProfitDjinn line sends keeps that line as it is (its description without the added
+    /// quantity text, its own dates); any other item becomes a new line of its total, quantity and
+    /// service period. Zero-amount lines (never sent) stay where they were. <paramref name="unchanged"/>
+    /// is true when Stripe's items are just the invoice's own lines, in order.
+    /// </summary>
+    public static List<InvoiceLineDraft> FromStripe(Invoice invoice, IReadOnlyList<StripeLine> stripeItems, out bool unchanged)
+    {
+        // Map and the gateway can each add one rounding item, after everything else (part-cent invoices).
+        var raw = stripeItems.ToList();
+        while (raw.Count > 0 && raw[^1].Description == RoundingText && (raw[^1].Quantity ?? 1m) == 1m)
+            raw.RemoveAt(raw.Count - 1);
+        var items = raw.Where(i => !IsOurs(i)).ToList();
+        var ours = ItemLines(invoice);
+        var used = new bool[ours.Count];
+        unchanged = items.Count == ours.Count;
+        var result = new List<InvoiceLineDraft>();
+        for (int k = 0; k < items.Count; k++)
+        {
+            // Prefer the line in the same position, so identical lines keep their order.
+            int match = -1;
+            if (k < ours.Count && !used[k] && Same(items[k], ours[k].Item)) match = k;
+            else
+                for (int j = 0; j < ours.Count && match < 0; j++)
+                    if (!used[j] && Same(items[k], ours[j].Item)) match = j;
+            if (match >= 0)
+            {
+                used[match] = true;
+                if (match != k) unchanged = false;
+                result.Add(Draft(invoice.Lines[ours[match].Index]));
+            }
+            else
+            {
+                unchanged = false;
+                result.Add(Draft(items[k]));
+            }
+        }
+        if (unchanged) return invoice.Lines.Select(Draft).ToList();
+        for (int i = 0; i < invoice.Lines.Count; i++)
+            if (Cents(invoice.Lines[i].Amount) == 0)
+                result.Insert(Math.Min(i, result.Count), Draft(invoice.Lines[i]));
+        return result;
+    }
+
+    private static InvoiceLineDraft Draft(InvoiceLine l) => new(l.Description, l.Quantity, l.Amount, l.ServiceStart, l.ServiceEnd);
+
+    private static InvoiceLineDraft Draft(StripeLine s) => new(
+        s.Description,
+        s.Quantity is { } q && q > 0 ? (double)q : 1.0,
+        s.AmountCents / 100.0,
+        s.ServiceStart,
+        s.ServiceEnd == s.ServiceStart ? null : s.ServiceEnd);
 
     /// <summary>
     /// The unit price in cents that, times the quantity, gives the line's total: whole cents when

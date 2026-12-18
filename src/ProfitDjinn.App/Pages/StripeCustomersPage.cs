@@ -82,7 +82,7 @@ public sealed class StripeCustomersPage : AppPage
             }, small: true, tooltip: $"Link {c.Name} to Stripe customer {best.Customer.Name}"));
         row.Children.Add(Ui.Button("Choose…", "Btn.OutlinePrimary", "list-check", async () =>
         {
-            if (await StripeUi.ChooseCustomerAsync(Shell, c.Id)) Shell.Reload();
+            if (await StripeUi.ChooseCustomerNoticeAsync(Shell, c.Id) is { } done) Shell.Reload(done);
         }, small: true, tooltip: $"Compare {c.Name} with every similar Stripe customer"));
         return row;
     }

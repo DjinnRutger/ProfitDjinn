@@ -66,6 +66,31 @@ public class StripeLiveTests(Xunit.Abstractions.ITestOutputHelper output)
         var parts = sent.Lines.Data.Single(l => l.Description == "Parts");
         Assert.Equal((new DateTime(2026, 9, 15), new DateTime(2026, 9, 15)), (parts.Period.Start.Date, parts.Period.End.Date));
         output.WriteLine($"Look at how Stripe prints the dates: {link.Data.Url}");
+
+        // 2.12: edited in Stripe, as the Dashboard's "Edit invoice" does: a revision with one item
+        // added, finalized, which voids the original. Sync follows it and copies the lines back.
+        var draft = stripe.V1.Invoices.Create(new SN.InvoiceCreateOptions
+        {
+            FromInvoice = new SN.InvoiceFromInvoiceOptions { Action = "revision", Invoice = link.StripeId },
+        });
+        stripe.V1.InvoiceItems.Create(new SN.InvoiceItemCreateOptions
+        {
+            Customer = s.Stripe.LinkedCustomer(customer)!.StripeId, Invoice = draft.Id, Amount = 2500, Currency = "usd", Description = "Added in Stripe",
+        });
+        var revision = stripe.V1.Invoices.FinalizeInvoice(draft.Id);
+        Assert.Equal("void", stripe.V1.Invoices.Get(link.StripeId).Status);
+        var pulled = s.Stripe.Sync();
+        Assert.Empty(pulled.Problems);
+        output.WriteLine(Assert.Single(pulled.Revised));
+        var after = s.Invoices.Get(invoice);
+        Assert.Equal(new[] { "Live test, 1.5 hours at $40", "Parts", "Part-cent line", "Added in Stripe" }, after.Lines.Select(l => l.Description));
+        Assert.Equal(1.5, after.Lines[0].Quantity);
+        Assert.Equal(new DateOnly(2026, 9, 15), after.Lines[1].ServiceStart);
+        Assert.Equal(due + 2500, StripeLines.Cents(after.BalanceDue));
+        link = s.Stripe.InvoiceLink(invoice)!;
+        Assert.Equal(revision.Id, link.StripeId);
+        due += 2500;
+
         var card = stripe.V1.PaymentMethods.Attach("pm_card_visa",
             new SN.PaymentMethodAttachOptions { Customer = s.Stripe.LinkedCustomer(customer)!.StripeId });
         stripe.V1.Invoices.Pay(link.StripeId, new SN.InvoicePayOptions { PaymentMethod = card.Id });

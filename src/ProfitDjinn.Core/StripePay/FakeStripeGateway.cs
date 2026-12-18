@@ -46,7 +46,14 @@ public sealed class FakeStripeGateway : IStripeGateway
         public bool Emailed { get; set; }
         public List<StripeLine> Lines { get; set; } = new();
         public List<FakePayment> Payments { get; set; } = new();
-        public long Total => Lines.Sum(l => l.AmountCents);
+
+        /// <summary>2.12: the invoice that replaced this one (a Dashboard edit voids the original).</summary>
+        public string? LatestRevision { get; set; }
+
+        /// <summary>2.12: tax or discount Stripe adds on top of the lines (a Dashboard edit can add one).</summary>
+        public long Adjustment { get; set; }
+
+        public long Total => Lines.Sum(l => l.AmountCents) + Adjustment;
         public long Paid => Payments.Sum(p => p.Amount);
     }
 
@@ -106,6 +113,31 @@ public sealed class FakeStripeGateway : IStripeGateway
         return 0;
     });
 
+    /// <summary>
+    /// 2.12. As if the invoice were edited in the Stripe Dashboard ("Edit invoice", then "Update
+    /// invoice"): Stripe makes a new invoice with the edited lines, finalizes it and voids the
+    /// original, which (with every earlier version) then points at the new one.
+    /// </summary>
+    public FakeInvoice Revise(string invoiceId, IEnumerable<StripeLine> lines, long adjustmentCents = 0) => Change(s =>
+    {
+        var old = s.Invoices.Single(x => x.Id == invoiceId);
+        if (old.Status != "open") throw new InvalidOperationException($"Fake invoice {invoiceId} is {old.Status}; Stripe revises only open invoices.");
+        var rev = new FakeInvoice
+        {
+            Id = $"in_fake{s.Next++}",
+            Number = $"{old.Number}-R",
+            Customer = old.Customer,
+            Lines = lines.ToList(),
+            Status = "open",
+            Emailed = old.Emailed,
+            Adjustment = adjustmentCents,
+        };
+        s.Invoices.Add(rev);
+        old.Status = "void";
+        foreach (var i in s.Invoices.Where(i => i.Id == old.Id || i.LatestRevision == old.Id)) i.LatestRevision = rev.Id;
+        return rev;
+    });
+
     /// <summary>As if the email were changed in the Stripe Dashboard.</summary>
     public void SetEmail(string customerId, string email) => Change(s => { FindCustomer(s, customerId).Email = email; return 0; });
 
@@ -159,6 +191,15 @@ public sealed class FakeStripeGateway : IStripeGateway
 
     public StripeInvoiceRecord Invoice(string id) => Change(s => { Log(s, "invoice"); return ToRecord(s, FindInvoice(s, id)); });
 
+    public IReadOnlyList<StripeLine> InvoiceLines(string invoiceId) => Change(s =>
+    {
+        Log(s, "invoice-lines");
+        // As real Stripe reads them back: a flat item has a quantity of 1 at its total.
+        return (IReadOnlyList<StripeLine>)FindInvoice(s, invoiceId).Lines
+            .Select(l => l.Quantity is null ? l with { Quantity = 1m, UnitCents = l.AmountCents } : l)
+            .ToList();
+    });
+
     public StripeInvoiceRecord Void(string id) => Change(s =>
     {
         Log(s, "void");
@@ -208,7 +249,8 @@ public sealed class FakeStripeGateway : IStripeGateway
     private static StripeCustomerRecord ToRecord(FakeCustomer c) => new(c.Id, c.Name, c.Email, c.Phone, c.Created, c.Tag);
 
     private static StripeInvoiceRecord ToRecord(State s, FakeInvoice i) =>
-        new(i.Id, i.Number, i.Status == "open" ? $"https://invoice.stripe.com/i/fake/{i.Id}" : null, i.Status, s.Livemode, Math.Max(0, i.Total - i.Paid));
+        new(i.Id, i.Number, i.Status == "open" ? $"https://invoice.stripe.com/i/fake/{i.Id}" : null, i.Status, s.Livemode, Math.Max(0, i.Total - i.Paid),
+            i.LatestRevision, i.Total);
 
     private T Change<T>(Func<State, T> work)
     {

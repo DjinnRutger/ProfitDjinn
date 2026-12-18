@@ -13,11 +13,25 @@ namespace ProfitDjinn.Core.StripePay;
 /// <summary>A Stripe payment brought in by a sync.</summary>
 public sealed record SyncedPayment(string InvoiceNumber, string CustomerName, double Amount, DateOnly Date);
 
+/// <summary>2.12. An invoice changed here while open in Stripe: Stripe asks for <paramref name="StripeAmount"/>, ProfitDjinn for <paramref name="Due"/>.</summary>
+public sealed record ChangedInvoice(long Id, string Number, double StripeAmount, double Due);
+
 /// <summary>What one sync did, and what it could not do.</summary>
 public sealed record StripeSyncResult(IReadOnlyList<SyncedPayment> Payments, int FeesRecorded, int MarkedPaidInStripe,
     IReadOnlyList<string> Problems)
 {
     public static readonly StripeSyncResult Nothing = new(Array.Empty<SyncedPayment>(), 0, 0, Array.Empty<string>());
+
+    /// <summary>2.12: another sync was already running, so this one did nothing.</summary>
+    public static readonly StripeSyncResult Busy = new(Array.Empty<SyncedPayment>(), 0, 0, Array.Empty<string>()) { WasBusy = true };
+
+    public bool WasBusy { get; init; }
+
+    /// <summary>2.12: invoices edited in the Stripe Dashboard and followed to their revision, one sentence each.</summary>
+    public IReadOnlyList<string> Revised { get; init; } = Array.Empty<string>();
+
+    /// <summary>2.12: invoices whose lines were changed here while open in Stripe (not sent again yet).</summary>
+    public IReadOnlyList<ChangedInvoice> ChangedHere { get; init; } = Array.Empty<ChangedInvoice>();
 
     /// <summary>The notice to show; null when nothing happened and nothing went wrong.</summary>
     public Notice? Summary()
@@ -32,10 +46,16 @@ public sealed record StripeSyncResult(IReadOnlyList<SyncedPayment> Payments, int
         if (FeesRecorded == 1) parts.Add("1 Stripe fee recorded as an expense.");
         else if (FeesRecorded > 1) parts.Add($"{FeesRecorded} Stripe fees recorded as expenses.");
         if (MarkedPaidInStripe > 0) parts.Add($"{MarkedPaidInStripe} {Fmt.Plural(MarkedPaidInStripe, "invoice")} paid by hand marked paid in Stripe too.");
+        parts.AddRange(Revised);
         parts.AddRange(Problems);
+        if (ChangedHere.Count > 0)
+            parts.Add((ChangedHere.Count == 1 ? $"1 invoice changed here, not yet updated in Stripe ({ChangedHere[0].Number})."
+                    : $"{ChangedHere.Count} invoices changed here, not yet updated in Stripe ({string.Join(", ", ChangedHere.Select(c => c.Number))}).")
+                + " Sync with Stripe on the invoice, its customer or the Invoices list sends the new version.");
+        if (WasBusy) return Notice.Info("A Stripe sync is already running. Try again in a moment.");
         if (parts.Count == 0) return null;
         string text = string.Join(" ", parts);
-        return Problems.Count > 0 ? Notice.Warning(text) : Payments.Count > 0 ? Notice.Success(text) : Notice.Info(text);
+        return Problems.Count > 0 || ChangedHere.Count > 0 ? Notice.Warning(text) : Payments.Count > 0 || Revised.Count > 0 ? Notice.Success(text) : Notice.Info(text);
     }
 }
 
@@ -255,14 +275,7 @@ public sealed class StripeService
         var invoice = _invoices.Get(invoiceId);
         if (InvoiceLink(invoiceId) is { IsOpen: true } open)
             throw new UserFacingException($"Invoice {invoice.InvoiceNumber} is already waiting to be paid in Stripe ({open.Data.Number}).");
-        if (invoice.Paid)
-            throw new UserFacingException($"Invoice {invoice.InvoiceNumber} is already paid.");
-        var customer = LinkedCustomer(invoice.CustomerId)
-            ?? throw new StripeCustomerNotLinked(invoice.CustomerId, invoice.Customer?.Name ?? "This customer");
-        if (customer.Data.Livemode != LiveKey)
-            throw new UserFacingException($"{invoice.Customer?.Name} was linked to Stripe with a {(customer.Data.Livemode ? "live" : "test")} key, and the key saved now is a {(LiveKey ? "live" : "test")} key. Unlink the customer on their page and link them again.");
-        var lines = StripeLines.Map(invoice);
-        customer = WithEmail(invoice.CustomerId, customer);
+        var (customer, lines) = PrepareSend(invoice);
 
         int attempt = _db.Run(db => PriorSends(db, invoiceId));
         var request = new StripeInvoiceRequest(customer.StripeId, lines, DaysUntilDue, invoice.InvoiceNumber, invoiceId,
@@ -278,6 +291,98 @@ public sealed class StripeService
                 new InvoiceLinkData(sent.Number, sent.HostedUrl, sent.Status, sent.Livemode, request.SendEmail, lines.Sum(l => l.AmountCents), invoiceId));
         });
         return Notice.Success($"Invoice {invoice.InvoiceNumber} sent with Stripe for ${Fmt.F2(invoice.BalanceDue)}: Stripe emailed it to {customer.Data.Email}.");
+    }
+
+    /// <summary>
+    /// Every refusal of a send, before anything is created in Stripe: shared by
+    /// <see cref="SendInvoice"/> and <see cref="PushChanges"/> (which must refuse before it voids).
+    /// 2.12: one send path, so a later approval step can sit in front of both.
+    /// </summary>
+    private (StripeCustomerLink Customer, IReadOnlyList<StripeLine> Lines) PrepareSend(Invoice invoice)
+    {
+        if (invoice.Paid)
+            throw new UserFacingException($"Invoice {invoice.InvoiceNumber} is already paid.");
+        if (StripeLines.Cents(invoice.BalanceDue) < 50)
+            throw new UserFacingException($"Invoice {invoice.InvoiceNumber} has less than $0.50 due, which Stripe can't collect.");
+        var customer = LinkedCustomer(invoice.CustomerId)
+            ?? throw new StripeCustomerNotLinked(invoice.CustomerId, invoice.Customer?.Name ?? "This customer");
+        if (customer.Data.Livemode != LiveKey)
+            throw new UserFacingException($"{invoice.Customer?.Name} was linked to Stripe with a {(customer.Data.Livemode ? "live" : "test")} key, and the key saved now is a {(LiveKey ? "live" : "test")} key. Unlink the customer on their page and link them again.");
+        var lines = StripeLines.Map(invoice);
+        return (WithEmail(invoice.CustomerId, customer), lines);
+    }
+
+    /// <summary>
+    /// 2.12. Sends an invoice whose lines were changed here while it was open in Stripe: its
+    /// payments are synced first, then (if Stripe still asks for the old version and nothing
+    /// refuses the send) the Stripe copy is voided and the invoice sent again through
+    /// <see cref="SendInvoice"/>, so Stripe emails the customer a new link. Only ever run after the
+    /// user confirms; a background sync never does this. Paid in Stripe meanwhile: the payment is
+    /// recorded and nothing is sent.
+    /// </summary>
+    public Notice PushChanges(long invoiceId)
+    {
+        if (!Monitor.TryEnter(_syncLock))
+            throw new UserFacingException("A Stripe sync is running. Try again in a moment.");
+        try
+        {
+            var invoice = _invoices.Get(invoiceId);
+            string number = invoice.InvoiceNumber;
+            var link = InvoiceLink(invoiceId);
+            if (link is not { IsOpen: true } || !link.Data.ChangedHere)
+                throw new UserFacingException($"Invoice {number} has no changes waiting to go to Stripe.");
+            if (link.Data.Livemode != LiveKey)
+                throw new UserFacingException($"Invoice {number} was sent with a {(link.Data.Livemode ? "live" : "test")} key, and the key saved now is a {(LiveKey ? "live" : "test")} key, so its Stripe copy can't be changed from here.");
+            var gateway = Gateway();
+
+            // The customer may have paid the old version: that money comes in first.
+            var row = _db.Run(db => StripeLinks.ByLocal(db, null, StripeLinks.Invoice, invoiceId))!;
+            var before = SyncInvoice(gateway, row.Id, invoiceId, link.StripeId, link.Data, hops: 0);
+            var now = InvoiceLink(invoiceId);
+            if (now is not { IsOpen: true } || now.StripeId != link.StripeId)
+            {
+                var said = new List<string>();
+                if (before.Payments.Count > 0)
+                    said.Add($"Invoice {number} was paid in Stripe before the change was sent: ${Fmt.F2(before.Payments.Sum(p => p.Amount))} recorded.");
+                else if (before.MarkedOutOfBand)
+                    said.Add($"Invoice {number} is paid here, so Stripe was told to stop asking for it.");
+                if (before.Revised is { } r) said.Add(r);
+                if (before.Problem is { } p) said.Add(p);
+                if (said.Count == 0) said.Add($"Invoice {number} is {now?.Data.Status ?? "no longer open"} in Stripe.");
+                double due = _invoices.Get(invoiceId).BalanceDue;
+                said.Add(due > 0 ? $"Nothing was sent again; ${Fmt.F2(due)} is still due here." : "Nothing was sent again.");
+                return Notice.Warning(string.Join(" ", said));
+            }
+
+            PrepareSend(_invoices.Get(invoiceId));   // any refusal here leaves Stripe untouched
+
+            try
+            {
+                gateway.Void(link.StripeId);
+            }
+            catch (UserFacingException e)
+            {
+                // Most likely paid in the moment between: record it rather than send again.
+                var after = SyncInvoice(gateway, row.Id, invoiceId, link.StripeId, link.Data, hops: 0);
+                string paid = after.Payments.Count > 0 ? $" ${Fmt.F2(after.Payments.Sum(p => p.Amount))} was paid there and has been recorded." : "";
+                return Notice.Warning($"Stripe would not void invoice {number}, so nothing was sent again: {e.Message}{paid}");
+            }
+            _db.InTransaction((db, tx) => StripeLinks.Save(db, tx, row.Id, link.Data with { Status = "void", Settled = true, RevisionChecked = true }));
+
+            try
+            {
+                var sent = SendInvoice(invoiceId);
+                return Notice.Success($"The old Stripe copy ({link.Data.Number ?? link.StripeId}) was voided. {sent.Message}");
+            }
+            catch (UserFacingException e)
+            {
+                return Notice.Warning($"Invoice {number}'s old Stripe copy was voided, but the new version could not be sent: {e.Message} Use Send Again on the invoice.");
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_syncLock);
+        }
     }
 
     /// <summary>
@@ -311,7 +416,7 @@ public sealed class StripeService
         _db.InTransaction((db, tx) =>
         {
             var row = StripeLinks.ByLocal(db, tx, StripeLinks.Invoice, invoiceId)!;
-            StripeLinks.Save(db, tx, row.Id, StripeLinks.FromJson<InvoiceLinkData>(row) with { Status = voided.Status, Settled = true });
+            StripeLinks.Save(db, tx, row.Id, StripeLinks.FromJson<InvoiceLinkData>(row) with { Status = voided.Status, Settled = true, RevisionChecked = true });
         });
         return Notice.Warning($"Invoice {invoice.InvoiceNumber} voided in Stripe: the customer can no longer pay it there. It is unchanged in ProfitDjinn.");
     }
@@ -319,7 +424,8 @@ public sealed class StripeService
     /// <summary>The current payment link. Stripe's hosted link is read fresh, not printed from an old copy.</summary>
     public string? PaymentUrl(long invoiceId)
     {
-        if (InvoiceLink(invoiceId) is not { IsOpen: true } link) return null;
+        // 2.12: changed here since it was sent, the Stripe page asks for the old amount.
+        if (InvoiceLink(invoiceId) is not { IsOpen: true, Data.ChangedHere: false } link) return null;
         var current = Gateway().Invoice(link.StripeId);
         _db.InTransaction((db, tx) =>
         {
@@ -375,40 +481,90 @@ public sealed class StripeService
         return problems.Count > 0 ? Notice.Warning(text) : Notice.Info(text);
     }
 
+    /// <summary>
+    /// 2.13. Approve &amp; Send: sends each invoice just approved from the Pending Approval queue,
+    /// whatever the schedule's auto-send setting (approval is the user's go-ahead; plain Approve
+    /// sends nothing). Called after the approval has been saved, so a refusal leaves the invoice
+    /// approved and is reported, and the rest are still sent. Each goes through
+    /// <see cref="SendInvoice"/>, so every send refusal applies.
+    /// </summary>
+    public Notice? SendApproved(IEnumerable<IssuedInvoice> approved)
+    {
+        var list = approved.ToList();
+        if (list.Count == 0) return null;
+        if (!Enabled)
+            return Notice.Warning($"{Plural(list.Count)} approved but not sent: Stripe is off. Turn it on in Settings > Online Payments, then use Send with Stripe on each invoice.");
+        var sent = new List<string>();
+        var problems = new List<string>();
+        foreach (var i in list)
+        {
+            try
+            {
+                SendInvoice(i.InvoiceId);
+                sent.Add(i.InvoiceNumber);
+            }
+            catch (UserFacingException e)
+            {
+                problems.Add($"Invoice {i.InvoiceNumber} ({i.CustomerName}) was approved but not sent with Stripe: {e.Message}");
+            }
+        }
+        var parts = new List<string>();
+        if (sent.Count > 0) parts.Add($"{Plural(sent.Count)} approved and sent with Stripe: {string.Join(", ", sent)}.");
+        parts.AddRange(problems);
+        string text = string.Join(" ", parts);
+        return problems.Count > 0 ? Notice.Warning(text) : Notice.Success(text);
+
+        static string Plural(int n) => n == 1 ? "1 invoice" : $"{n} invoices";
+    }
+
     // ------------------------------------------------------------------ sync
 
     /// <summary>
     /// Brings Stripe's side in: payments on every open (or newly paid) Stripe invoice, their fees,
     /// invoices voided in the Stripe Dashboard, and invoices paid by hand in ProfitDjinn (marked
-    /// paid in Stripe so the customer is not reminded). Safe to run any number of times; one runs
-    /// at a time. Each invoice's failure is reported and the rest carry on.
+    /// paid in Stripe so the customer is not reminded). 2.12: an invoice edited in the Stripe
+    /// Dashboard (Stripe voids it and issues a revision) is followed to the revision, whose lines
+    /// are copied here when that is safe (<see cref="FollowRevision"/>). Safe to run any number of
+    /// times; one runs at a time (a second one returns <see cref="StripeSyncResult.Busy"/>). Each
+    /// invoice's failure is reported and the rest carry on. Never creates, voids or sends anything
+    /// in Stripe except marking an invoice paid by hand as paid there.
     /// </summary>
-    public StripeSyncResult Sync()
+    /// <param name="only">2.12: sync just these invoices (an invoice's or a customer's Sync button); null for all.</param>
+    public StripeSyncResult Sync(IReadOnlyCollection<long>? only = null)
     {
         if (!Enabled) return StripeSyncResult.Nothing;
-        if (!Monitor.TryEnter(_syncLock)) return StripeSyncResult.Nothing;
+        if (!Monitor.TryEnter(_syncLock)) return StripeSyncResult.Busy;
         try
         {
             var gateway = Gateway();
             var payments = new List<SyncedPayment>();
             var problems = new List<string>();
+            var revised = new List<string>();
+            var conflicted = new HashSet<long>();
             int fees = 0, outOfBand = 0;
 
             foreach (var row in _db.Run(db => StripeLinks.All(db, null, StripeLinks.Invoice)))
             {
                 var data = StripeLinks.FromJson<InvoiceLinkData>(row);
-                if (row.LocalId is not { } invoiceId || data.Settled) continue;
+                if (row.LocalId is not { } invoiceId) continue;
+                if (only is not null && !only.Contains(invoiceId)) continue;
                 if (data.Livemode != LiveKey) continue; // sent with the other mode's key; Stripe cannot see it with this one
+                // Settled rows are done with, except a void one not yet asked about a revision: an
+                // invoice edited in the Dashboard before 2.12 was marked settled and its revision missed.
+                bool checkRevision = data.Settled && data.Status == "void" && !data.RevisionChecked;
+                if (data.Settled && !checkRevision) continue;
                 try
                 {
-                    var (got, marked) = SyncInvoice(gateway, row.Id, invoiceId, row.ExternalId, data);
-                    payments.AddRange(got);
-                    if (marked) outOfBand++;
+                    var outcome = SyncInvoice(gateway, row.Id, invoiceId, row.ExternalId, data, hops: 0);
+                    payments.AddRange(outcome.Payments);
+                    if (outcome.MarkedOutOfBand) outOfBand++;
+                    if (outcome.Revised is { } r) revised.Add(r);
+                    if (outcome.Problem is { } p) problems.Add(p);
+                    if (outcome.Conflict) conflicted.Add(invoiceId);
                 }
                 catch (UserFacingException e)
                 {
-                    string number = _db.Run(db => db.ExecuteScalar<string?>("SELECT invoice_number FROM invoices WHERE id = @invoiceId", new { invoiceId })) ?? "an invoice";
-                    problems.Add($"Stripe sync for {number}: {e.Message}");
+                    problems.Add($"Stripe sync for {InvoiceNumber(invoiceId)}: {e.Message}");
                 }
             }
 
@@ -424,7 +580,12 @@ public sealed class StripeService
                 problems.Add("Stripe fees are not being recorded because Expenses is off. Switch on Expenses (Settings > Features) and the next sync records them.");
 
             _settings.Set(SettingKeys.StripeLastSync, DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
-            return new StripeSyncResult(payments, fees, outOfBand, problems);
+            return new StripeSyncResult(payments, fees, outOfBand, problems)
+            {
+                Revised = revised,
+                // An invoice edited on both sides is left for the user to compare, not offered for sending.
+                ChangedHere = ChangedHereInvoices(only).Where(c => !conflicted.Contains(c.Id)).ToList(),
+            };
         }
         finally
         {
@@ -432,11 +593,41 @@ public sealed class StripeService
         }
     }
 
-    private (List<SyncedPayment> Payments, bool MarkedOutOfBand) SyncInvoice(IStripeGateway gateway, long rowId, long invoiceId,
-        string stripeInvoiceId, InvoiceLinkData data)
+    /// <summary>2.12. Syncs one customer: their Stripe name, email and phone are read again (so the
+    /// customer card's "Stripe's email is..." note is current), then their invoices as <see cref="Sync"/>.</summary>
+    public StripeSyncResult SyncCustomer(long customerId)
+    {
+        if (!Enabled) return StripeSyncResult.Nothing;
+        var link = LinkedCustomer(customerId)
+            ?? throw new UserFacingException($"{LoadCustomer(customerId).Name} is not linked to a Stripe customer.");
+        if (link.Data.Livemode != LiveKey)
+            throw new UserFacingException($"{LoadCustomer(customerId).Name} was linked with a {(link.Data.Livemode ? "live" : "test")} key, and the key saved now is a {(LiveKey ? "live" : "test")} key, so Stripe can't be asked about them.");
+        var fresh = Gateway().Customer(link.StripeId);
+        _db.InTransaction((db, tx) =>
+        {
+            var row = StripeLinks.ByLocal(db, tx, StripeLinks.Customer, customerId)!;
+            StripeLinks.Save(db, tx, row.Id, link.Data with { Name = fresh.Name, Email = fresh.Email, Phone = fresh.Phone });
+        });
+        _customers = null;
+        var ids = _db.Run(db => db.Query<long>("SELECT id FROM invoices WHERE customer_id = @customerId", new { customerId }).ToList());
+        return Sync(ids);
+    }
+
+    private sealed record InvoiceSyncOutcome(List<SyncedPayment> Payments, bool MarkedOutOfBand, string? Revised = null, string? Problem = null, bool Conflict = false);
+
+    private InvoiceSyncOutcome SyncInvoice(IStripeGateway gateway, long rowId, long invoiceId, string stripeInvoiceId, InvoiceLinkData data, int hops)
     {
         var got = new List<SyncedPayment>();
         var current = gateway.Invoice(stripeInvoiceId);
+
+        // 2.12: edited in the Stripe Dashboard. Stripe voided this copy and issued a revision.
+        if (current.Status == "void" && current.LatestRevision is { } revisionId && hops < 10)
+        {
+            var (newRow, newData, revised, problem) = FollowRevision(gateway, rowId, invoiceId, data, revisionId);
+            if (newRow is null) return new InvoiceSyncOutcome(got, false, revised, problem);
+            var then = SyncInvoice(gateway, newRow.Value, invoiceId, newData!.Value.StripeId, newData.Value.Data, hops + 1);
+            return then with { Revised = revised ?? then.Revised, Problem = problem ?? then.Problem, Conflict = data.ChangedHere || then.Conflict };
+        }
 
         // Only money that moved through Stripe counts: an out-of-band mark has no payment intent.
         var paid = current.Status is "paid" or "open"
@@ -471,9 +662,95 @@ public sealed class StripeService
             Url = current.HostedUrl ?? data.Url,
             PaidOutOfBand = data.PaidOutOfBand || marked,
             Settled = settled,
+            // Asked just now: a void invoice with no revision has none to follow.
+            RevisionChecked = data.RevisionChecked || status == "void",
         }));
-        return (got, marked);
+        return new InvoiceSyncOutcome(got, marked);
     }
+
+    /// <summary>
+    /// 2.12. Moves the invoice's link from the Stripe invoice that was voided by a Dashboard edit to
+    /// the revision that replaced it (following later revisions too), so its payments come in. The
+    /// revision's lines are copied onto the invoice only when that leaves ProfitDjinn asking for
+    /// exactly what Stripe asks for (no Stripe tax or discount) and the invoice was not changed here
+    /// since it was sent; otherwise the lines stay and the result says why. Returns the new link row
+    /// (null when there is nothing to follow), what changed, and any problem.
+    /// </summary>
+    private (long? Row, (string StripeId, InvoiceLinkData Data)? NewLink, string? Revised, string? Problem) FollowRevision(
+        IStripeGateway gateway, long rowId, long invoiceId, InvoiceLinkData data, string revisionId)
+    {
+        var rev = gateway.Invoice(revisionId);
+        for (int hop = 0; rev.Status == "void" && rev.LatestRevision is { } next && hop < 10; hop++)
+            rev = gateway.Invoice(next);
+        string number = InvoiceNumber(invoiceId);
+        if (rev.Status is not ("open" or "paid" or "uncollectible"))
+        {
+            // The revision was voided too: nothing left to collect in Stripe.
+            _db.InTransaction((db, tx) => StripeLinks.Save(db, tx, rowId, data with { Status = "void", Settled = true, RevisionChecked = true }));
+            return (null, null, null, null);
+        }
+        if (_db.Run(db => StripeLinks.ByExternal(db, null, rev.Id)) is not null)
+        {
+            _db.InTransaction((db, tx) => StripeLinks.Save(db, tx, rowId, data with { Status = "void", Settled = true, RevisionChecked = true }));
+            return (null, null, null, $"Invoice {number} was edited in Stripe, and its new Stripe invoice {rev.Number} is already linked to another invoice here. Check both in your Stripe Dashboard.");
+        }
+        var items = gateway.InvoiceLines(rev.Id);
+
+        string? revised = null, problem = null;
+        bool changedHere = data.ChangedHere;
+        long newRowId = _db.InTransaction((db, tx) =>
+        {
+            var local = Loader.Invoice(db, invoiceId, tx) ?? throw new UserFacingException($"Invoice {number} no longer exists.");
+            string money = $"${Fmt.F2(rev.TotalCents / 100.0)}";
+            if (data.ChangedHere)
+                problem = $"Invoice {number} was edited both here and in Stripe (Stripe's new invoice {rev.Number}, {money}). Nothing was overwritten: ProfitDjinn keeps its lines. Compare the two, then use Sync with Stripe on the invoice to send this version, or edit it here to match Stripe's.";
+            else
+            {
+                var lines = StripeLines.FromStripe(local, items, out bool unchanged);
+                long localDue = StripeLines.Cents(PyMath.Sum(lines.Select(l => l.Amount)) - local.CreditApplied - local.AmountPaid);
+                if (unchanged && localDue != rev.TotalCents)
+                    problem = $"Invoice {number} was edited in Stripe (now Stripe invoice {rev.Number}): its lines are the same, but Stripe now asks for {money} and ProfitDjinn for ${Fmt.F2(localDue / 100.0)} (Stripe may have added tax or a discount). Check the invoice in your Stripe Dashboard.";
+                else if (unchanged)
+                    revised = $"Invoice {number} was updated in Stripe (now Stripe invoice {rev.Number}); its lines are the same.";
+                else if (localDue != rev.TotalCents || items.Sum(i => i.AmountCents) != rev.TotalCents)
+                    problem = $"Invoice {number} was edited in Stripe (now Stripe invoice {rev.Number}, {money}), but its lines there don't come to what ProfitDjinn would ask for (Stripe may have added tax or a discount), so they were not copied. ProfitDjinn still shows the old lines; edit the invoice here to match Stripe.";
+                else
+                {
+                    _invoices.ReplaceLinesIn(db, tx, invoiceId, lines);
+                    revised = $"Invoice {number} was edited in Stripe: its lines were copied here (now {money}, Stripe invoice {rev.Number}).";
+                }
+            }
+            // The voided copy stays as history; the revision takes the link.
+            db.Execute("UPDATE external_links SET local_id = NULL WHERE id = @rowId", new { rowId }, tx);
+            StripeLinks.Save(db, tx, rowId, data with { Status = "void", Settled = true, RevisionChecked = true });
+            var newData = new InvoiceLinkData(rev.Number, rev.HostedUrl, rev.Status, rev.Livemode, data.Emailed, rev.TotalCents, invoiceId,
+                ChangedHere: changedHere);
+            StripeLinks.Insert(db, tx, StripeLinks.Invoice, invoiceId, rev.Id, newData);
+            return StripeLinks.ByLocal(db, tx, StripeLinks.Invoice, invoiceId)!.Id;
+        });
+        var link = _db.Run(db => StripeLinks.InvoiceLink(db, null, invoiceId))!;
+        return (newRowId, (link.StripeId, link.Data), revised, problem);
+    }
+
+    /// <summary>2.12. Invoices whose lines were changed here while open in Stripe (Stripe still asks for the old ones).</summary>
+    private List<ChangedInvoice> ChangedHereInvoices(IReadOnlyCollection<long>? only)
+    {
+        var ids = _db.Run(db => StripeLinks.All(db, null, StripeLinks.Invoice)
+            .Where(r => r.LocalId is { } id && (only is null || only.Contains(id)))
+            .Select(r => (Id: r.LocalId!.Value, Data: StripeLinks.FromJson<InvoiceLinkData>(r)))
+            .Where(x => x.Data.Status == "open" && x.Data.ChangedHere && x.Data.Livemode == LiveKey)
+            .ToList());
+        var changed = new List<ChangedInvoice>();
+        foreach (var (id, data) in ids)
+        {
+            var inv = _invoices.Get(id);
+            changed.Add(new ChangedInvoice(id, inv.InvoiceNumber, data.AmountCents / 100.0, inv.BalanceDue));
+        }
+        return changed;
+    }
+
+    private string InvoiceNumber(long invoiceId) =>
+        _db.Run(db => db.ExecuteScalar<string?>("SELECT invoice_number FROM invoices WHERE id = @invoiceId", new { invoiceId })) ?? "an invoice";
 
     /// <summary>The payment, its link and (when possible) its fee, in one transaction.</summary>
     private SyncedPayment? RecordStripePayment(long invoiceId, string stripeInvoiceId, StripeInvoicePaymentRecord p, long? feeCents) =>

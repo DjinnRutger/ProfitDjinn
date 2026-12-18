@@ -78,7 +78,7 @@ public sealed class SettingsPage : AppPage
             new("expenses", "Expenses", "wallet2", "Bills, recurring costs, receipts and the Profit & Loss report.", Expenses),
             new("payments", "Online Payments", "credit-card", "Let customers pay invoices online by card or bank through your Stripe account.", Payments),
             new("appearance", "Appearance", "palette", "Theme, colour, text size and the names shown in the app.", Appearance),
-            new("security", "Security & Lock Screen", "shield-lock", "The optional app password and the lock screen.", Security),
+            new("security", "Security & Lock Screen", "shield-lock", "The optional app password or PIN, and the lock screen.", Security),
             new("backup", "Backup", "database", "Reminders to keep a copy of your data.", Backup),
             new("updates", "Updates & About", "arrow-up-circle", "New versions, and where ProfitDjinn keeps your data.", Updates),
         };
@@ -95,12 +95,19 @@ public sealed class SettingsPage : AppPage
         }
 
         // ---- section list
+        // 2.12: a feature's own section is left out of the list while the feature is off (as of the
+        // last save; saving reloads the page). It is still built above, so its settings never fall
+        // into "Advanced", and a link straight to it opens Business instead.
+        var hidden = new HashSet<string>();
+        if (!Store.WorkOrders.Enabled) hidden.Add("workorders");
+        if (!Store.PurchaseOrders.Enabled) hidden.Add("purchaseorders");
+        if (wanted is not null && hidden.Contains(wanted)) wanted = null;
         var list = new StackPanel { Margin = new Thickness(0, 6, 0, 6) };
         foreach (var sec in sections)
         {
             var item = NavItem(sec);
             _sections[sec.Key] = (item, _sections[sec.Key].Body);
-            list.Children.Add(item);
+            if (!hidden.Contains(sec.Key)) list.Children.Add(item);
         }
         var listCard = Ui.Card(list, bodyPadding: new Thickness(0));
         listCard.VerticalAlignment = VerticalAlignment.Top;
@@ -538,7 +545,7 @@ public sealed class SettingsPage : AppPage
     {
         _shown.Add(SettingKeys.LoginLogoLayout);
         return Ui.Stack(0,
-            Group("App password"),
+            Group("App password or PIN"),
             PasswordRow(),
             Group("Lock screen"),
             Ui.Field("Logo position", LayoutPicker(SettingKeys.LoginLogoLayout, Store.Settings.Get(SettingKeys.LoginLogoLayout))),
@@ -779,7 +786,7 @@ public sealed class SettingsPage : AppPage
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Shell.ShowError($"The image could not be saved: {ex.Message}"); }
     }
 
-    /// <summary>The app password acts at once: set, change or turn off.</summary>
+    /// <summary>The app password (or 2.12 PIN) acts at once: set, change or turn off.</summary>
     private FrameworkElement PasswordRow()
     {
         var pw = Store.Password;
@@ -788,29 +795,32 @@ public sealed class SettingsPage : AppPage
         var confirm = new PasswordBox();
         var form = new StackPanel();
         form.Children.Add(Ui.Muted(pw.IsSet
-            ? "ProfitDjinn asks for this password when it starts. Enter the current one to change it or turn it off."
-            : "Optional. When set, ProfitDjinn asks for it at start, and Lock in the sidebar locks the app. It keeps casual eyes out on a shared PC; it does not encrypt the data.", 13)
+            ? "ProfitDjinn asks for this password or PIN when it starts. Enter the current one to change it or turn it off. The new one can be a password or a PIN."
+            : "Optional. Use a password of 8 or more characters, or a PIN of 4 to 8 digits. When set, ProfitDjinn asks for it at start, and Lock in the sidebar locks the app. It keeps casual eyes out on a shared PC; it does not encrypt the data.", 13)
             .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 12));
-        if (pw.IsSet) form.Children.Add(Ui.Field("Current password", current));
-        form.Children.Add(Ui.Columns(16, (Ui.Star(), Ui.Field(pw.IsSet ? "New password" : "Password (8+ characters)", fresh)), (Ui.Star(), Ui.Field("Confirm", confirm))));
+        if (pw.IsSet) form.Children.Add(Ui.Field("Current password or PIN", current));
+        form.Children.Add(Ui.Columns(16,
+            (Ui.Star(), Ui.Field(pw.IsSet ? "New password or PIN" : "Password or PIN", fresh, hint: "8+ characters, or a PIN of 4 to 8 digits")),
+            (Ui.Star(), Ui.Field("Confirm", confirm))));
         var buttons = Ui.Row(8, Ui.Button(pw.IsSet ? "Change Password" : "Set Password", "Btn.Primary", "key-fill", () =>
         {
             Try(() =>
             {
                 pw.Set(pw.IsSet ? current.Password : null, fresh.Password, confirm.Password);
                 Shell.RefreshChrome();
-                ReloadHere(Notice.Success("App password saved. ProfitDjinn will ask for it at start, and Lock in the sidebar locks it now."));
+                string kind = AppPassword.IsPin(fresh.Password) ? "PIN" : "password";
+                ReloadHere(Notice.Success($"App {kind} saved. ProfitDjinn will ask for it at start, and Lock in the sidebar locks it now."));
             });
         }, small: true));
         if (pw.IsSet)
             buttons.Children.Add(Ui.Button("Turn Off Password", "Btn.OutlineDanger", "shield-x", async () =>
             {
-                if (!await Shell.Confirm("Turn off the app password? ProfitDjinn will open without asking.", "Turn Off", danger: true)) return;
+                if (!await Shell.Confirm("Turn off the app password or PIN? ProfitDjinn will open without asking.", "Turn Off", danger: true)) return;
                 Try(() =>
                 {
                     pw.Remove(current.Password);
                     Shell.RefreshChrome();
-                    ReloadHere(Notice.Warning("App password turned off."));
+                    ReloadHere(Notice.Warning("App password or PIN turned off."));
                 });
             }, small: true).Margin(8, 0, 0, 0));
         form.Children.Add(buttons.Margin(0, 0, 0, 20));

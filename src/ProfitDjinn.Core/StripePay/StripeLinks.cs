@@ -24,9 +24,13 @@ public sealed class LinkRow
 /// <summary>What a customer link remembers about the Stripe customer, shown before every send.</summary>
 public sealed record CustomerLinkData(string Name, string Email, string Phone, bool Livemode, bool CreatedByProfitDjinn);
 
-/// <summary>What an invoice link remembers. Status is Stripe's; <see cref="Settled"/> means sync is done with it.</summary>
+/// <summary>What an invoice link remembers. Status is Stripe's; <see cref="Settled"/> means sync is done with it.
+/// 2.12: <see cref="ChangedHere"/>: the invoice's lines were changed in ProfitDjinn after it was sent,
+/// so Stripe still asks for the old ones. <see cref="RevisionChecked"/>: a void copy whose possible
+/// Dashboard revision has been looked for (once).</summary>
 public sealed record InvoiceLinkData(string? Number, string? Url, string Status, bool Livemode, bool Emailed,
-    long AmountCents, long LocalInvoiceId, bool PaidOutOfBand = false, bool Settled = false);
+    long AmountCents, long LocalInvoiceId, bool PaidOutOfBand = false, bool Settled = false,
+    bool ChangedHere = false, bool RevisionChecked = false);
 
 /// <summary>What a payment link remembers: the amount, and Stripe's fee once it is known and recorded.</summary>
 public sealed record PaymentLinkData(string InvoiceExternalId, long LocalInvoiceId, string? PaymentIntentId, long AmountCents,
@@ -101,6 +105,18 @@ internal static class StripeLinks
                 $"Invoice {invoiceNumber} was sent with Stripe and is waiting to be paid there, so it can't {doing} " +
                 "without Stripe asking for the wrong amount. Void it in Stripe first (Void in Stripe, on the invoice), then try again; " +
                 "you can send it again afterwards.");
+    }
+
+    /// <summary>
+    /// 2.12. The invoice's lines were changed while it is open in Stripe: Stripe still asks for the
+    /// old ones until a Sync with Stripe sends the new version. True when there was an open copy.
+    /// </summary>
+    public static bool MarkChangedHere(SqliteConnection db, SqliteTransaction tx, long invoiceId)
+    {
+        if (InvoiceLink(db, tx, invoiceId) is not { IsOpen: true } link) return false;
+        var row = ByLocal(db, tx, Invoice, invoiceId)!;
+        Save(db, tx, row.Id, link.Data with { ChangedHere = true });
+        return true;
     }
 
     // ------------------------------------------------------------------ clean-up (call before the rows go)

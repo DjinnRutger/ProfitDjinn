@@ -28,6 +28,9 @@ public sealed class UpcomingInvoicePage : AppPage
         _date = date ?? (_t.IsActive ? _t.NextDate : null)
             ?? throw new UserFacingException(_t.IsActive ? "This recurring invoice has no more invoices to create." : "This recurring invoice is paused. Turn it back on to see its next invoice.");
         _preview = Store.RecurringInvoices.Preview(recurringId, _date);
+        // 2.13: an approval schedule's invoice gets its number only when approved.
+        bool approval = _t.RequireApproval;
+        if (approval) _preview.InvoiceNumber = "DRAFT";
         var inv = _preview;
         var c = inv.Customer ?? new Customer();
         var today = DateOnly.FromDateTime(DateTime.Today);
@@ -36,15 +39,25 @@ public sealed class UpcomingInvoicePage : AppPage
         var lead = new WrapPanel();
         lead.Children.Add(Ui.Link(c.Name, () => Shell.Navigate(Routes.Customer(Shell, inv.CustomerId)), bold: false).Also(l => l.FontSize = 14));
         lead.Children.Add(Ui.Text($"  ·  {Ui.LongDate(inv.Date)}  ·  {_t.ScheduleLabel}", "Lead"));
-        var actions = new UIElement[]
-        {
-            Ui.Button("Preview", "Btn.OutlineSecondary", "eye", Preview),
-            Ui.Button("Print", "Btn.OutlineSecondary", "printer", () => IssueThen(i => InvoiceOutput.Print(i, Store.Settings.Company))),
-            Ui.Button("PDF", "Btn.OutlineSecondary", "file-earmark-pdf", () => IssueThen(i => InvoiceOutput.SavePdf(i, Store.Settings.Company, Shell))),
-            Ui.Button("Issue Now", "Btn.Success", "send", () => IssueThen(null)),
-            Ui.Button("Skip", "Btn.OutlineWarning", "skip-forward", Skip),
-            Ui.Button("Edit Schedule", "Btn.Primary", "pencil", () => Shell.Navigate(Routes.EditRecurringInvoice(Shell, _t.Id))),
-        };
+        // 2.13: an approval schedule has no Print or PDF here (a printed copy needs a real invoice,
+        // which only approval makes), and Create for Review in place of Issue Now.
+        var actions = approval
+            ? new UIElement[]
+            {
+                Ui.Button("Preview", "Btn.OutlineSecondary", "eye", Preview),
+                Ui.Button("Create for Review", "Btn.Success", "hourglass-split", CreateForReview),
+                Ui.Button("Skip", "Btn.OutlineWarning", "skip-forward", Skip),
+                Ui.Button("Edit Schedule", "Btn.Primary", "pencil", () => Shell.Navigate(Routes.EditRecurringInvoice(Shell, _t.Id))),
+            }
+            : new UIElement[]
+            {
+                Ui.Button("Preview", "Btn.OutlineSecondary", "eye", Preview),
+                Ui.Button("Print", "Btn.OutlineSecondary", "printer", () => IssueThen(i => InvoiceOutput.Print(i, Store.Settings.Company))),
+                Ui.Button("PDF", "Btn.OutlineSecondary", "file-earmark-pdf", () => IssueThen(i => InvoiceOutput.SavePdf(i, Store.Settings.Company, Shell))),
+                Ui.Button("Issue Now", "Btn.Success", "send", () => IssueThen(null)),
+                Ui.Button("Skip", "Btn.OutlineWarning", "skip-forward", Skip),
+                Ui.Button("Edit Schedule", "Btn.Primary", "pencil", () => Shell.Navigate(Routes.EditRecurringInvoice(Shell, _t.Id))),
+            };
         string when = _date <= today ? "Due today" : $"Upcoming · {Ui.Date(_date)}";
         var header = (DockPanel)Ui.PageHeader("Upcoming Invoice", " ", Ui.Badge(when, "info", big: true), actions);
         var left = (StackPanel)header.Children[1];
@@ -52,9 +65,11 @@ public sealed class UpcomingInvoicePage : AppPage
         left.Children.Add(lead.Margin(0, 4, 0, 0));
 
         // ---- what happens next
-        var explain = Ui.Text(
-            $"ProfitDjinn creates this invoice on {Ui.LongDate(_date)}. Print, PDF or Issue Now creates it today instead, still dated {Ui.Date(_date)}, " +
-            $"and the schedule moves on to the next date. The number shown is the next free one; it is assigned when the invoice is created.",
+        var explain = Ui.Text(approval
+            ? $"This recurring invoice needs approval. On {Ui.LongDate(_date)} it goes to Pending Approval on the Invoices page instead of being created. " +
+              $"Create for Review puts it there today instead, still dated {Ui.Date(_date)}, and the schedule moves on. It gets a number when you approve it."
+            : $"ProfitDjinn creates this invoice on {Ui.LongDate(_date)}. Print, PDF or Issue Now creates it today instead, still dated {Ui.Date(_date)}, " +
+              $"and the schedule moves on to the next date. The number shown is the next free one; it is assigned when the invoice is created.",
             "Body", 13.6, wrap: true).WithResource(TextBlock.ForegroundProperty, "Alert.Info.Fg");
         var note = new Border
         {
@@ -123,13 +138,16 @@ public sealed class UpcomingInvoicePage : AppPage
             details.Children.Add(l);
             details.Children.Add(value);
         }
-        Row("Invoice #", Ui.Text(inv.InvoiceNumber, "Body", 14.4).WithResource(TextBlock.FontFamilyProperty, "MonoFont").Also(t => t.ToolTip = "The next free number. Assigned when the invoice is created."));
+        Row("Invoice #", approval
+            ? Ui.Muted("Assigned on approval", 14.4)
+            : Ui.Text(inv.InvoiceNumber, "Body", 14.4).WithResource(TextBlock.FontFamilyProperty, "MonoFont").Also(t => t.ToolTip = "The next free number. Assigned when the invoice is created."));
         Row("Date", Ui.Text(Ui.Date(inv.Date), "Body", 14.4));
         Row("Invoice Total", Ui.Text(Ui.Money(inv.Total), "Strong", 14.4));
         Row("Repeats", Ui.Text(_t.ScheduleLabel, "Body", 14.4).Also(t => t.TextWrapping = TextWrapping.Wrap));
         if (_t.Schedule.FirstFrom(_date.AddDays(1)) is { } after) Row("After That", Ui.Text(Ui.Date(after), "Body", 14.4));
         if (_t.EndDate is { } end) Row("Ends", Ui.Text(Ui.Date(end), "Body", 14.4));
         Row("Status", Ui.Badge("Upcoming", "info"));
+        if (approval) Row("Approval", Ui.Badge("Required", "warningdark"));
 
         var side = Ui.Stack(16, Ui.Card(bill, "Bill To", "person-vcard"), Ui.Card(details, "Details", "info-circle"));
 
@@ -145,8 +163,23 @@ public sealed class UpcomingInvoicePage : AppPage
     /// </summary>
     private void Preview() => Try(() =>
         PdfPreviewWindow.Show(Shell, Core.Pdf.InvoicePdf.Render(_preview, Store.Settings.Company()), $"Upcoming invoice {Ui.Date(_date)}",
-            save: (_, w) => { w.Close(); IssueThen(i => InvoiceOutput.SavePdf(i, Store.Settings.Company, Shell)); },
-            print: (_, w) => { w.Close(); IssueThen(i => InvoiceOutput.Print(i, Store.Settings.Company)); }));
+            save: _t.RequireApproval ? null : (_, w) => { w.Close(); IssueThen(i => InvoiceOutput.SavePdf(i, Store.Settings.Company, Shell)); },
+            print: _t.RequireApproval ? null : (_, w) => { w.Close(); IssueThen(i => InvoiceOutput.Print(i, Store.Settings.Company)); }));
+
+    /// <summary>2.13. Puts the invoice in Pending Approval now, keeping its date.</summary>
+    private async void CreateForReview()
+    {
+        if (!await Shell.Confirm(
+                $"Create this invoice for review now? It goes to Pending Approval dated {Ui.Date(_date)}, and the schedule moves on to its next date. Nothing is created as an invoice until you approve it.",
+                "Create for Review", title: "Create this invoice for review?"))
+            return;
+        Try(() =>
+        {
+            var made = Store.RecurringInvoices.CreateForReview(_t.Id, _date);
+            Shell.Navigate(Routes.PendingInvoice(Shell, made.PendingId),
+                Core.Services.Notice.Success($"The {Ui.Date(made.Date)} invoice for {made.CustomerName} is waiting for approval."));
+        });
+    }
 
     /// <summary>Creates the invoice, opens it, then prints or saves it if asked.</summary>
     private async void IssueThen(Action<Invoice>? output)

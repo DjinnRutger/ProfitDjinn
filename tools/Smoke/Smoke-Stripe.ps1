@@ -204,7 +204,7 @@ open(p, "w").write(json.dumps(s, indent=2))
   }
   Step "a second sync finds nothing new" {
     Click "Sync with Stripe"
-    Wait-For "Stripe is up to date: no new payments." -seconds 15 | Out-Null
+    Wait-For "Stripe is up to date: no new payments or changes." -seconds 15 | Out-Null
   }
   Step "a recurring schedule set to send with Stripe sends its first invoice" {
     $today = (Get-Date).Date
@@ -222,6 +222,101 @@ open(p, "w").write(json.dumps(s, indent=2))
     Wait-For "Create invoices now?" | Out-Null
     Click "Create 1 Invoice"
     Wait-Like "1 recurring invoice sent with Stripe:*" -seconds 15 | Out-Null
+  }
+  Step "an invoice edited in the Stripe Dashboard comes back on Sync with Stripe (2.12)" {
+    # As Stripe does on "Edit invoice": a new invoice with the edited lines, the original voided.
+    $revise = @"
+import json, sys
+p = sys.argv[1]; s = json.load(open(p))
+old = [i for i in s["Invoices"] if i["Status"] == "open"]
+assert len(old) == 1, old
+old = old[0]
+rev = dict(old, Id="in_smokerev", Number=old["Number"] + "-R", Payments=[], LatestRevision=None, Adjustment=0,
+           Lines=[dict(old["Lines"][0], AmountCents=7500, UnitCents=7500)])
+s["Invoices"].append(rev)
+old["Status"] = "void"; old["LatestRevision"] = "in_smokerev"
+open(p, "w").write(json.dumps(s, indent=2))
+"@
+    Run-Python $revise 'revise.py' $fake
+    if ($LASTEXITCODE -ne 0) { throw "Could not revise in the pretend Stripe." }
+    Click "Invoices"
+    Click "Sync with Stripe"
+    Wait-Like "*was edited in Stripe: its lines were copied here (now `$75.00*" -seconds 15 | Out-Null
+  }
+  Step "a line changed here is sent to Stripe from the invoice card, after a confirm (2.12)" {
+    Click "Customers"
+    Invoke-Link "Smoke Plumbng"
+    Invoke-Link "INV1002"
+    Click "Edit"
+    Wait-For "Save Invoice" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Start-Sleep -Milliseconds 500
+    Type-Into "0.00" "90"
+    Click "Save Invoice"
+    Wait-Like "Invoice INV1002 updated. Stripe still asks for the old amount*" | Out-Null
+    Wait-For "Changed here" | Out-Null
+    Click "Sync with Stripe"      # the Online Payment card's Sync (accessible name)
+    Wait-Like "Voids the Stripe invoice and sends a new one; Stripe emails the customer a new link.*" -seconds 15 | Out-Null
+    Click "Void and Send"
+    Wait-Like "The old Stripe copy (*) was voided. Invoice INV1002 sent with Stripe for `$90.00*" -seconds 15 | Out-Null
+    Wait-For "Waiting in Stripe" | Out-Null
+  }
+  Step "the invoice card's Sync records a payment on the new Stripe invoice (2.12)" {
+    $pay = @"
+import json, sys
+p = sys.argv[1]; s = json.load(open(p))
+i = [i for i in s["Invoices"] if i["Status"] == "open"]
+assert len(i) == 1, i
+i = i[0]
+i["Payments"].append({"Id": "inpay_smoke2", "Amount": 9000, "PaidAt": "2026-12-05T15:00:00Z", "PaymentIntent": "pi_smoke2", "Fee": 248})
+i["Status"] = "paid"
+open(p, "w").write(json.dumps(s, indent=2))
+"@
+    Run-Python $pay 'pay2.py' $fake
+    if ($LASTEXITCODE -ne 0) { throw "Could not pay in the pretend Stripe." }
+    Click "Customers"
+    Invoke-Link "Smoke Plumbng"
+    Invoke-Link "INV1002"
+    Click "Sync with Stripe"      # the Online Payment card's Sync (accessible name)
+    Wait-Like "1 Stripe payment recorded:*" -seconds 15 | Out-Null
+    Wait-For "Paid in Stripe" | Out-Null
+  }
+  Step "the customer card's Sync reads Stripe's details again (2.12)" {
+    $email = @"
+import json, sys
+p = sys.argv[1]; s = json.load(open(p))
+[c for c in s["Customers"] if c["Id"] == "cus_seedplumb"][0]["Email"] = "billing@smokeplumbing.example"
+open(p, "w").write(json.dumps(s, indent=2))
+"@
+    Run-Python $email 'email.py' $fake
+    if ($LASTEXITCODE -ne 0) { throw "Could not change the email in the pretend Stripe." }
+    Click "Customers"
+    Invoke-Link "Smoke Plumbng"
+    Click "Sync with Stripe"      # the Stripe card's Sync (accessible name)
+    Wait-For "Stripe is up to date for Smoke Plumbng: details read again, no new payments or changes." -seconds 15 | Out-Null
+    Wait-For "billing@smokeplumbing.example" | Out-Null
+  }
+  Step "New Customer with Add Customer to Stripe creates them in Stripe (2.12)" {
+    Click "Customers"
+    Click "New Customer"
+    Type-Into "Company / Name" "Smoke Electric Co"
+    Type-Into "Email" "billing@smokeelectric.example"
+    $box = Wait-For "Add Customer to Stripe" -type ([System.Windows.Automation.ControlType]::CheckBox)
+    if ($box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') { throw "Add Customer to Stripe should start ticked." }
+    Click "Save Customer"
+    Wait-Like "Stripe customer Smoke Electric Co*created and linked to Smoke Electric Co.*" -seconds 15 | Out-Null
+    Wait-For "Linked" | Out-Null
+  }
+  Step "a name Stripe already has opens the Link dialog, not a duplicate (2.12)" {
+    Click "Customers"
+    Click "New Customer"
+    Type-Into "Company / Name" "Zed Bakery Inc"
+    Type-Into "Email" "zed@bakery.example"
+    Click "Save Customer"
+    Wait-For "Use Selected" -seconds 15 -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Choose-Radio "Use Stripe customer Zed Bakery zed@bakery.example"
+    Click "Use Selected"
+    Wait-Like "Zed Bakery Inc is now linked to Stripe customer*" -seconds 15 | Out-Null
+    Wait-For "Linked" | Out-Null
   }
   Step "Match Customers to Stripe has nobody left to link" {
     Click "Settings"
@@ -252,21 +347,29 @@ c = sqlite3.connect(sys.argv[1])
 s = json.load(open(sys.argv[2]))
 problems = []
 pays = c.execute("select amount, method from payments").fetchall()
-if pays != [(120.0, "stripe")]: problems.append(f"payments: {pays}")
+if pays != [(120.0, "stripe"), (90.0, "stripe")]: problems.append(f"payments: {pays}")
 paid = c.execute("select paid from invoices order by id").fetchall()
-if paid != [(1,), (0,)]: problems.append(f"invoices paid: {paid}")
+if paid != [(1,), (1,)]: problems.append(f"invoices paid: {paid}")
 auto = c.execute("select count(*) from stripe_auto_send").fetchone()[0]
 if auto != 1: problems.append(f"auto-send rows: {auto}")
-fee = c.execute("select e.amount, v.name from expenses e join vendors v on v.id = e.vendor_id").fetchall()
-if fee != [(3.78, "Stripe")]: problems.append(f"fee expense: {fee}")
-fee_paid = c.execute("select sum(amount) from expense_payments").fetchone()[0]
-if fee_paid != 3.78: problems.append(f"fee expense paid: {fee_paid}")
+fee = c.execute("select e.amount, v.name from expenses e join vendors v on v.id = e.vendor_id order by e.id").fetchall()
+if fee != [(3.78, "Stripe"), (2.48, "Stripe")]: problems.append(f"fee expense: {fee}")
+fee_paid = c.execute("select round(sum(amount), 2) from expense_payments").fetchone()[0]
+if fee_paid != 6.26: problems.append(f"fee expense paid: {fee_paid}")
 links = sorted(c.execute("select entity, external_id from external_links where local_id is not null").fetchall())
-if [e for e, _ in links] != ["customer", "invoice", "invoice", "payment"]: problems.append(f"links: {links}")
+if [e for e, _ in links] != ["customer", "customer", "customer", "invoice", "invoice", "payment", "payment"]: problems.append(f"links: {links}")
 if ("customer", "cus_seedplumb") not in links: problems.append(f"customer linked to {links}")
-if len(s["Customers"]) != 2: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
-if "create-customer" in s["Calls"]: problems.append("a Stripe customer was created")
-if [i["Status"] for i in s["Invoices"]] != ["paid", "open"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
+if ("customer", "cus_seedbakery") not in links: problems.append(f"Zed Bakery Inc not linked to the existing Stripe customer: {links}")
+# 2.12: exactly one Stripe customer created, from New Customer; the similar one was linked, not duplicated.
+if [x["Name"] for x in s["Customers"]] != ["Smoke Plumbing, LLC", "Zed Bakery", "Smoke Electric Co"]: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
+if s["Calls"].count("create-customer") != 1: problems.append(f"create-customer calls: {s['Calls'].count('create-customer')}")
+if [i["Status"] for i in s["Invoices"]] != ["paid", "void", "void", "paid"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
+# 2.12: the recurring invoice followed its Dashboard revision ($75), was changed here to $90 and sent
+# again: the revision voided by ProfitDjinn (the only void), the new copy linked and paid.
+rev = c.execute("select l.external_id, (select sum(amount) from invoice_lines where invoice_id = l.local_id) from external_links l where l.entity = 'invoice' and l.local_id = 2").fetchall()
+if rev != [(s["Invoices"][3]["Id"], 90.0)]: problems.append(f"invoice 2's link: {rev}")
+if s["Invoices"][2]["Id"] != "in_smokerev": problems.append(f"Stripe invoices: {[i['Id'] for i in s['Invoices']]}")
+if s["Calls"].count("void") != 1 or s["Calls"].count("create-invoice") != 3: problems.append(f"voids / creates: {s['Calls']}")
 if any(k in open(sys.argv[1], "rb").read().decode("latin-1") for k in ["rk_test_51Smoke"]): problems.append("the key is in the database")
 print("; ".join(problems) if problems else "OK")
 sys.exit(1 if problems else 0)
