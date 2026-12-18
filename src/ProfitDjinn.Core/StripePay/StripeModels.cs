@@ -15,8 +15,10 @@ public sealed record StripeLine(string Description, long AmountCents, decimal? Q
 /// <summary>Everything needed to create, finalize and (optionally) email one Stripe invoice.</summary>
 /// <param name="IdempotencyBase">Unique per local invoice and send attempt; every create call
 /// derives its Stripe idempotency key from it, so a retry after a crash cannot make a second invoice.</param>
+/// <param name="PaymentMethodTypes">2.15: limits the payment page (["us_bank_account"] for ACH, ["card"]
+/// for Card); null leaves Stripe's own choice (<see cref="Rules.StripeMethods"/>).</param>
 public sealed record StripeInvoiceRequest(string CustomerId, IReadOnlyList<StripeLine> Lines, int DaysUntilDue,
-    string LocalNumber, long LocalId, bool SendEmail, string IdempotencyBase);
+    string LocalNumber, long LocalId, bool SendEmail, string IdempotencyBase, IReadOnlyList<string>? PaymentMethodTypes = null);
 
 /// <summary>A Stripe invoice. Status is Stripe's: draft, open, paid, void, uncollectible.
 /// 2.12: <paramref name="LatestRevision"/> is the invoice that replaced this one when it was edited
@@ -55,6 +57,9 @@ public interface IStripeGateway
     StripeInvoiceRecord CreateInvoice(StripeInvoiceRequest request);
 
     StripeInvoiceRecord Invoice(string id);
+
+    /// <summary>2.15. Emails an open invoice that was created without being sent ("Create in Stripe").</summary>
+    StripeInvoiceRecord SendInvoice(string id, string idempotencyKey);
 
     /// <summary>2.12. The invoice's line items as Stripe has them now, in order.</summary>
     IReadOnlyList<StripeLine> InvoiceLines(string invoiceId);

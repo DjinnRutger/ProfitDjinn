@@ -18,7 +18,10 @@ public sealed record InvoiceDraft(
     string Term1,
     string Term2,
     bool Paid,
-    IReadOnlyList<InvoiceLineDraft> Lines);
+    IReadOnlyList<InvoiceLineDraft> Lines,
+    // 2.15: the payment type's code. On create, null takes the customer's preferred type; on
+    // update, null leaves it as it is. "" means none.
+    string? PaymentMethod = null);
 
 /// <summary>Invoices and payments. A port of 1.x app/blueprints/invoices.py.</summary>
 public sealed class InvoiceService
@@ -119,6 +122,7 @@ public sealed class InvoiceService
                 now = SqlFormat.NowUtc(),
             }, tx);
             InsertLines(db, tx, id, draft.Lines, skipBlank: false, roundAmounts: false);
+            StampMethod(db, tx, id, draft.PaymentMethod ?? PaymentTypeService.CustomerPreferred(db, tx, draft.CustomerId!.Value));
             return new Created(id, Notice.Success($"Invoice {number} created."));
         });
     }
@@ -166,10 +170,27 @@ public sealed class InvoiceService
             if (!draft.Paid) invoice.RecalcPaidStatus(_today());
 
             SaveHeader(db, tx, invoice);
+            // 2.15: a method that limits Stripe differently (ACH only, Card only) also needs a new Stripe copy.
+            if (draft.PaymentMethod is { } method)
+            {
+                string? before = PaymentTypeService.InvoiceMethod(db, tx, id);
+                PaymentTypeService.SetInvoiceMethod(db, tx, id, method);
+                if (!StripeMethods.Same(before, method)) linesChanged = true;
+            }
             if (linesChanged && StripeLinks.MarkChangedHere(db, tx, id))
                 return Notice.Warning($"Invoice {number} updated. Stripe still asks for the old amount: use Sync with Stripe on the invoice to void the Stripe copy and send this version.");
             return Notice.Success($"Invoice {number} updated.");
         });
+    }
+
+    /// <summary>
+    /// 2.15. Every 2.x path that makes an invoice records its payment method (the customer's preferred
+    /// type unless chosen on the form). A row left by a 1.x delete for a reused id is cleared first.
+    /// </summary>
+    internal static void StampMethod(SqliteConnection db, SqliteTransaction tx, long invoiceId, string? method)
+    {
+        PaymentTypeService.ForgetInvoices(db, tx, new[] { invoiceId });
+        if (!string.IsNullOrEmpty(method)) PaymentTypeService.SetInvoiceMethod(db, tx, invoiceId, method);
     }
 
     /// <summary>Deletes the invoice. Work billed onto it goes back to the customer's tab, ready to bill again.</summary>
@@ -184,6 +205,7 @@ public sealed class InvoiceService
         RecurringInvoiceService.ForgetInvoices(db, tx, "id = @id", new { id });
         MeterService.ForgetInvoices(db, tx, "id = @id", new { id });
         StripeLinks.ForgetInvoices(db, tx, "id = @id", new { id });
+        PaymentTypeService.ForgetInvoices(db, tx, new[] { id });
         BankService.UnlinkInvoicePayments(db, tx, "invoice_id = @id", new { id });
         DeleteLines(db, tx, "invoice_id = @id", new { id });
         db.Execute("DELETE FROM payments WHERE invoice_id = @id", new { id }, tx);

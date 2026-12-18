@@ -8,7 +8,9 @@ namespace ProfitDjinn.Core.Services;
 /// <summary>What the customer form submits.</summary>
 public sealed record CustomerDraft(
     string Name, string Attn, string Address, string City, string State, string ZipCode,
-    string Phone, string Email, string Notes, bool IsActive);
+    string Phone, string Email, string Notes, bool IsActive,
+    // 2.15: the preferred payment type's code; "" for none, null to leave it as it is (quick-add).
+    string? PreferredMethod = null);
 
 /// <summary>Customers. A port of 1.x app/blueprints/customers.py.</summary>
 public sealed class CustomerService
@@ -41,22 +43,34 @@ public sealed class CustomerService
     public Created Create(CustomerDraft draft)
     {
         var c = Normalize(draft);
-        long id = _db.Run(db => db.ExecuteScalar<long>("""
-            INSERT INTO customers (name, attn, address, city, state, zip_code, phone, email, notes, is_active, created_at)
-            VALUES (@Name, @Attn, @Address, @City, @State, @ZipCode, @Phone, @Email, @Notes, @IsActive, @now);
-            SELECT last_insert_rowid();
-            """, new { c.Name, c.Attn, c.Address, c.City, c.State, c.ZipCode, c.Phone, c.Email, c.Notes, c.IsActive, now = SqlFormat.NowUtc() }));
+        long id = _db.InTransaction((db, tx) =>
+        {
+            long newId = db.ExecuteScalar<long>("""
+                INSERT INTO customers (name, attn, address, city, state, zip_code, phone, email, notes, is_active, created_at)
+                VALUES (@Name, @Attn, @Address, @City, @State, @ZipCode, @Phone, @Email, @Notes, @IsActive, @now);
+                SELECT last_insert_rowid();
+                """, new { c.Name, c.Attn, c.Address, c.City, c.State, c.ZipCode, c.Phone, c.Email, c.Notes, c.IsActive, now = SqlFormat.NowUtc() }, tx);
+            // A reused id could carry an old row left by a 1.x delete; the created_at guard ignores it, this clears it.
+            PaymentTypeService.ForgetCustomer(db, tx, newId);
+            if (draft.PreferredMethod is not null) PaymentTypeService.SetCustomerPreferred(db, tx, newId, draft.PreferredMethod);
+            return newId;
+        });
         return new Created(id, Notice.Success($"Customer '{c.Name}' created."));
     }
 
     public Notice Update(long id, CustomerDraft draft)
     {
         var c = Normalize(draft);
-        int n = _db.Run(db => db.Execute("""
-            UPDATE customers SET name = @Name, attn = @Attn, address = @Address, city = @City, state = @State,
-                zip_code = @ZipCode, phone = @Phone, email = @Email, notes = @Notes, is_active = @IsActive
-            WHERE id = @id
-            """, new { c.Name, c.Attn, c.Address, c.City, c.State, c.ZipCode, c.Phone, c.Email, c.Notes, c.IsActive, id }));
+        int n = _db.InTransaction((db, tx) =>
+        {
+            int changed = db.Execute("""
+                UPDATE customers SET name = @Name, attn = @Attn, address = @Address, city = @City, state = @State,
+                    zip_code = @ZipCode, phone = @Phone, email = @Email, notes = @Notes, is_active = @IsActive
+                WHERE id = @id
+                """, new { c.Name, c.Attn, c.Address, c.City, c.State, c.ZipCode, c.Phone, c.Email, c.Notes, c.IsActive, id }, tx);
+            if (changed > 0 && draft.PreferredMethod is not null) PaymentTypeService.SetCustomerPreferred(db, tx, id, draft.PreferredMethod);
+            return changed;
+        });
         if (n == 0) throw NotFound();
         return Notice.Success($"Customer '{c.Name}' updated.");
     }
@@ -80,6 +94,8 @@ public sealed class CustomerService
         StripeLinks.ForgetInvoices(db, tx, "customer_id = @id", new { id });
         MeterService.ForgetInvoices(db, tx, "customer_id = @id", new { id });
         StripeLinks.ForgetCustomer(db, tx, id);
+        PaymentTypeService.ForgetCustomer(db, tx, id);
+        PaymentTypeService.ForgetInvoices(db, tx, db.Query<long>("SELECT id FROM invoices WHERE customer_id = @id", new { id }, tx));
         InvoiceService.DeleteLines(db, tx, "invoice_id IN (SELECT id FROM invoices WHERE customer_id = @id)", new { id });
         BankService.UnlinkInvoicePayments(db, tx, "invoice_id IN (SELECT id FROM invoices WHERE customer_id = @id)", new { id });
         db.Execute("DELETE FROM payments WHERE invoice_id IN (SELECT id FROM invoices WHERE customer_id = @id)", new { id }, tx);

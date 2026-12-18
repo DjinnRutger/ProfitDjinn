@@ -30,7 +30,9 @@ public sealed record CustomerLinkData(string Name, string Email, string Phone, b
 /// Dashboard revision has been looked for (once).</summary>
 public sealed record InvoiceLinkData(string? Number, string? Url, string Status, bool Livemode, bool Emailed,
     long AmountCents, long LocalInvoiceId, bool PaidOutOfBand = false, bool Settled = false,
-    bool ChangedHere = false, bool RevisionChecked = false);
+    bool ChangedHere = false, bool RevisionChecked = false,
+    // 2.15: payment_method_types it was created with (ACH only, Card only); null for Stripe's choice.
+    IReadOnlyList<string>? MethodTypes = null);
 
 /// <summary>What a payment link remembers: the amount, and Stripe's fee once it is known and recorded.</summary>
 public sealed record PaymentLinkData(string InvoiceExternalId, long LocalInvoiceId, string? PaymentIntentId, long AmountCents,

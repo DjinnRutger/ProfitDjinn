@@ -598,6 +598,57 @@ public static class Schema
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_meter_periods ON meter_periods (meter_id, period)",
     };
 
+    /// <summary>
+    /// 2.15 (review round 2). Side tables, because 1.x's service_items, customers, invoices and
+    /// payments must keep their columns:
+    /// - service_item_dates: an item's default service dates ("current" / "previous" month). The
+    ///   description copy guards against a freed and reused item id.
+    /// - payment_types: the editable list of payment methods. <c>code</c> is what payments.method
+    ///   stores and never changes; the label can be renamed. Seeded once, when first created.
+    /// - customer_payment_pref / invoice_payment_method: the preferred method of a customer and the
+    ///   method of an invoice. <c>created_at</c> is the owner row's own, copied when written, so a row
+    ///   left behind by a 1.x delete never attaches to a new record that reuses the id.
+    /// </summary>
+    private static readonly string[] Tables215 =
+    {
+        """
+        CREATE TABLE IF NOT EXISTS service_item_dates (
+        	item_id INTEGER NOT NULL,
+        	description VARCHAR(500) NOT NULL,
+        	service_dates VARCHAR(10) NOT NULL,
+        	PRIMARY KEY (item_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS customer_payment_pref (
+        	customer_id INTEGER NOT NULL,
+        	method VARCHAR(30) NOT NULL,
+        	created_at DATETIME,
+        	PRIMARY KEY (customer_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS invoice_payment_method (
+        	invoice_id INTEGER NOT NULL,
+        	method VARCHAR(30) NOT NULL,
+        	created_at DATETIME,
+        	PRIMARY KEY (invoice_id)
+        )
+        """,
+    };
+
+    private const string PaymentTypesTable = """
+        CREATE TABLE IF NOT EXISTS payment_types (
+        	id INTEGER NOT NULL,
+        	code VARCHAR(30) NOT NULL,
+        	label VARCHAR(50) NOT NULL,
+        	position INTEGER NOT NULL DEFAULT 0,
+        	is_active BOOLEAN NOT NULL DEFAULT 1,
+        	PRIMARY KEY (id),
+        	UNIQUE (code)
+        )
+        """;
+
     /// <summary>Run at every start. Safe to run any number of times.</summary>
     public static void Ensure(Database database)
     {
@@ -616,6 +667,23 @@ public static class Schema
             foreach (string sql in StripeTables) db.Execute(sql, transaction: tx);
             foreach (string sql in PendingInvoiceTables) db.Execute(sql, transaction: tx);
             foreach (string sql in MeterTables) db.Execute(sql, transaction: tx);
+            foreach (string sql in Tables215) db.Execute(sql, transaction: tx);
+            bool newTypes = !TableExists(db, tx, "payment_types");
+            db.Execute(PaymentTypesTable, transaction: tx);
+            if (newTypes) Seed.PaymentTypes(db, tx);
+            // 2.15: side rows whose owner is gone or was replaced (a 1.x delete, then a reused id).
+            db.Execute("""
+                DELETE FROM service_item_dates WHERE NOT EXISTS
+                    (SELECT 1 FROM service_items i WHERE i.id = service_item_dates.item_id AND i.description = service_item_dates.description)
+                """, transaction: tx);
+            db.Execute("""
+                DELETE FROM customer_payment_pref WHERE NOT EXISTS
+                    (SELECT 1 FROM customers c WHERE c.id = customer_payment_pref.customer_id AND c.created_at IS customer_payment_pref.created_at)
+                """, transaction: tx);
+            db.Execute("""
+                DELETE FROM invoice_payment_method WHERE NOT EXISTS
+                    (SELECT 1 FROM invoices i WHERE i.id = invoice_payment_method.invoice_id AND i.created_at IS invoice_payment_method.created_at)
+                """, transaction: tx);
             db.Execute("""
                 DELETE FROM invoice_line_service WHERE NOT EXISTS
                     (SELECT 1 FROM invoice_lines l WHERE l.id = invoice_line_service.line_id AND l.invoice_id = invoice_line_service.invoice_id

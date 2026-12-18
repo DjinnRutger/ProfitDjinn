@@ -11,6 +11,12 @@ namespace ProfitDjinn.Core.Data;
 /// </summary>
 internal static class Loader
 {
+    /// <summary>2.15. Payment type labels by code (Settings > Payment Types); empty on a file without the table.</summary>
+    internal static Dictionary<string, string> PaymentLabels(SqliteConnection db, SqliteTransaction? tx) =>
+        db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'payment_types')", transaction: tx)
+            ? Services.PaymentTypeService.LabelMap(db, tx)
+            : new Dictionary<string, string>();
+
     private sealed class ServiceRow
     {
         public long LineId { get; set; }
@@ -35,7 +41,9 @@ internal static class Loader
         foreach (var l in lineList)
             if (service.TryGetValue((l.Id, l.InvoiceId), out var sd) && sd.Description == l.Description) { l.ServiceStart = sd.ServiceStart; l.ServiceEnd = sd.ServiceEnd; }
         var lines = lineList.ToLookup(l => l.InvoiceId);
+        var labels = PaymentLabels(db, tx);
         var payments = db.Query<Payment>("SELECT * FROM payments WHERE invoice_id IN @ids ORDER BY date, id", new { ids }, tx)
+            .Select(p => { p.TypeLabel = labels.GetValueOrDefault(p.Method); return p; })
             .ToLookup(p => p.InvoiceId);
         foreach (var inv in invoices)
         {
@@ -101,7 +109,9 @@ internal static class Loader
         var expenses = db.Query<Expense>($"SELECT * FROM expenses WHERE {where} ORDER BY id", args, tx).ToList();
         if (expenses.Count == 0) return expenses;
         var ids = expenses.Select(e => e.Id).ToList();
+        var labels = PaymentLabels(db, tx);
         var payments = db.Query<ExpensePayment>("SELECT * FROM expense_payments WHERE expense_id IN @ids ORDER BY date, id", new { ids }, tx)
+            .Select(p => { p.TypeLabel = labels.GetValueOrDefault(p.Method); return p; })
             .ToLookup(p => p.ExpenseId);
         var receipts = db.Query<ExpenseReceipt>("SELECT * FROM expense_receipts WHERE expense_id IN @ids ORDER BY id", new { ids }, tx)
             .ToLookup(r => r.ExpenseId);

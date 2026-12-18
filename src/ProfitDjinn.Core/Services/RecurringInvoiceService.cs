@@ -586,6 +586,8 @@ public sealed class RecurringInvoiceService
             """, new { invoice.InvoiceNumber, invoice.CustomerId, invoice.Date, invoice.Notes, invoice.Term1, invoice.Term2, now = SqlFormat.NowUtc() }, tx);
         InvoiceService.InsertLines(db, tx, invoiceId,
             invoice.Lines.Select(l => new InvoiceLineDraft(l.Description, l.Quantity, l.Amount, l.ServiceStart, l.ServiceEnd)), skipBlank: false, roundAmounts: true);
+        // 2.15: the customer's preferred type at issue time; a Stripe send then limits the payment page to it.
+        InvoiceService.StampMethod(db, tx, invoiceId, PaymentTypeService.CustomerPreferred(db, tx, invoice.CustomerId));
         return invoiceId;
     }
 

@@ -300,7 +300,8 @@ public sealed class ExpenseService
         string paidFrom = PaidFrom.Business, long? accountId = null, string? description = null)
     {
         method = string.IsNullOrEmpty(method) ? "cash" : method;
-        if (!PaymentMethods.All.Any(m => m.Value == method))
+        // 2.15: any type on the Payment Types list, hidden ones too (an old payment may use one).
+        if (!PaymentTypeService.IsKnown(db, tx, method))
             throw new UserFacingException($"'{method}' is not a payment method ProfitDjinn knows.");
         if (!PaidFrom.IsValid(paidFrom)) throw new UserFacingException("Choose who paid: the business, personal funds, or no cash.");
         if (paidFrom != PaidFrom.Business) accountId = null;
@@ -377,7 +378,7 @@ public sealed class ExpenseService
         else if (!(amount > 0)) checks.Add("amount", "Amount must be greater than zero.");
         else if (PyMath.Round(amount, 2) != amount) checks.Add("amount", "Enter dollars and cents, at most two decimal places.");
         if (d.DueDate is { } due && d.Date is { } date && due < date) checks.Add("due_date", "The due date cannot be before the expense date.");
-        if (d.Paid is { } paid && !PaymentMethods.All.Any(m => m.Value == paid.Method)) checks.Add("paid_method", "Choose how it was paid.");
+        if (d.Paid is { } paid && !PaymentTypeService.IsKnown(db, tx, paid.Method)) checks.Add("paid_method", "Choose how it was paid.");
         if (d.Paid is { } p2 && !PaidFrom.IsValid(p2.PaidFrom)) checks.Add("paid_from", "Choose who paid.");
         checks.ThrowIfAny();
 

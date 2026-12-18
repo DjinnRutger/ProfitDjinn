@@ -14,7 +14,7 @@ namespace ProfitDjinn.Core.StripePay;
 public sealed record SyncedPayment(string InvoiceNumber, string CustomerName, double Amount, DateOnly Date);
 
 /// <summary>2.12. An invoice changed here while open in Stripe: Stripe asks for <paramref name="StripeAmount"/>, ProfitDjinn for <paramref name="Due"/>.</summary>
-public sealed record ChangedInvoice(long Id, string Number, double StripeAmount, double Due);
+public sealed record ChangedInvoice(long Id, string Number, double StripeAmount, double Due, bool Emailed = true);
 
 /// <summary>What one sync did, and what it could not do.</summary>
 public sealed record StripeSyncResult(IReadOnlyList<SyncedPayment> Payments, int FeesRecorded, int MarkedPaidInStripe,
@@ -270,16 +270,32 @@ public sealed class StripeService
     /// checked first, reading the Stripe customer fresh in case the email was added there since
     /// linking. The invoice keeps its ProfitDjinn number; Stripe's own number is kept on the link.
     /// </summary>
-    public Notice SendInvoice(long invoiceId)
+    /// <param name="email">
+    /// 2.15 (review round 2, request 4). False is "Create in Stripe": the invoice is created and
+    /// finalized (payable by its link) but not emailed, so it can be checked in the Stripe Dashboard
+    /// first. True on an invoice created that way and still open is the later "Send": it emails that
+    /// same Stripe invoice (<see cref="SendCreated"/>). The invoice's payment method limits what
+    /// Stripe offers (ACH only, Card only: <see cref="StripeMethods"/>).
+    /// </param>
+    public Notice SendInvoice(long invoiceId, bool email = true)
     {
         var invoice = _invoices.Get(invoiceId);
         if (InvoiceLink(invoiceId) is { IsOpen: true } open)
-            throw new UserFacingException($"Invoice {invoice.InvoiceNumber} is already waiting to be paid in Stripe ({open.Data.Number}).");
+        {
+            if (!email || open.Data.Emailed)
+                throw new UserFacingException($"Invoice {invoice.InvoiceNumber} is already {(open.Data.Emailed ? "waiting to be paid" : "created")} in Stripe ({open.Data.Number}).");
+            if (open.Data.ChangedHere)
+                throw new UserFacingException($"Invoice {invoice.InvoiceNumber} was changed here after it was created in Stripe. Use Sync on the invoice to replace the Stripe copy with this version, then send it.");
+            return SendCreated(invoiceId, open);
+        }
         var (customer, lines) = PrepareSend(invoice);
+        var types = StripeMethods.For(_db.Run(db => PaymentTypeService.InvoiceMethod(db, null, invoiceId)));
 
         int attempt = _db.Run(db => PriorSends(db, invoiceId));
+        // The method types are part of the key: a retry after changing ACH to Card must not reuse the first request's key.
+        string stamp = invoice.CreatedAt + invoice.InvoiceNumber + (types is null ? "" : "|" + string.Join(",", types));
         var request = new StripeInvoiceRequest(customer.StripeId, lines, DaysUntilDue, invoice.InvoiceNumber, invoiceId,
-            SendEmail: true, IdempotencyKey("inv", invoiceId, invoice.CreatedAt + invoice.InvoiceNumber, attempt));
+            SendEmail: email, IdempotencyKey("inv", invoiceId, stamp, attempt), types);
         var sent = Gateway().CreateInvoice(request);
 
         _db.InTransaction((db, tx) =>
@@ -288,9 +304,58 @@ public sealed class StripeService
             if (StripeLinks.ByLocal(db, tx, StripeLinks.Invoice, invoiceId) is { } old)
                 db.Execute("UPDATE external_links SET local_id = NULL WHERE id = @Id", new { old.Id }, tx);
             StripeLinks.Insert(db, tx, StripeLinks.Invoice, invoiceId, sent.Id,
-                new InvoiceLinkData(sent.Number, sent.HostedUrl, sent.Status, sent.Livemode, request.SendEmail, lines.Sum(l => l.AmountCents), invoiceId));
+                new InvoiceLinkData(sent.Number, sent.HostedUrl, sent.Status, sent.Livemode, request.SendEmail, lines.Sum(l => l.AmountCents), invoiceId,
+                    MethodTypes: types));
         });
-        return Notice.Success($"Invoice {invoice.InvoiceNumber} sent with Stripe for ${Fmt.F2(invoice.BalanceDue)}: Stripe emailed it to {customer.Data.Email}.");
+        string only = StripeMethods.Describe(types) is { } d ? $" ({d})" : "";
+        return email
+            ? Notice.Success($"Invoice {invoice.InvoiceNumber} sent with Stripe for ${Fmt.F2(invoice.BalanceDue)}{only}: Stripe emailed it to {customer.Data.Email}.")
+            : Notice.Success($"Invoice {invoice.InvoiceNumber} created in Stripe for ${Fmt.F2(invoice.BalanceDue)}{only}, not sent. Check it with Open in Stripe, then use Send with Stripe to email it to {customer.Data.Email}.");
+    }
+
+    /// <summary>
+    /// 2.15. Emails a Stripe invoice that was created without being sent. Its payments are synced
+    /// first (it may have been paid by its link, voided or edited in the Dashboard meanwhile); then
+    /// every send refusal is checked and Stripe must still ask for exactly what is due here. Only
+    /// then is Stripe asked to email it, once (the idempotency key comes from the Stripe invoice).
+    /// </summary>
+    private Notice SendCreated(long invoiceId, StripeInvoiceLink link)
+    {
+        if (!Monitor.TryEnter(_syncLock))
+            throw new UserFacingException("A Stripe sync is running. Try again in a moment.");
+        try
+        {
+            string number = InvoiceNumber(invoiceId);
+            if (link.Data.Livemode != LiveKey)
+                throw new UserFacingException($"Invoice {number} was created with a {(link.Data.Livemode ? "live" : "test")} key, and the key saved now is a {(LiveKey ? "live" : "test")} key, so it can't be sent from here.");
+            var gateway = Gateway();
+            var row = _db.Run(db => StripeLinks.ByLocal(db, null, StripeLinks.Invoice, invoiceId))!;
+            var before = SyncInvoice(gateway, row.Id, invoiceId, link.StripeId, link.Data, hops: 0);
+            var now = InvoiceLink(invoiceId);
+            if (now is not { IsOpen: true } || now.StripeId != link.StripeId || now.Data.ChangedHere)
+            {
+                var said = new List<string>();
+                if (before.Payments.Count > 0) said.Add($"Invoice {number} was paid in Stripe: ${Fmt.F2(before.Payments.Sum(p => p.Amount))} recorded.");
+                else if (before.MarkedOutOfBand) said.Add($"Invoice {number} is paid here, so Stripe was told to stop asking for it.");
+                if (before.Revised is { } r) said.Add(r);
+                if (before.Problem is { } p) said.Add(p);
+                if (said.Count == 0) said.Add($"Invoice {number} is {now?.Data.Status ?? "no longer open"} in Stripe.");
+                said.Add("Nothing was sent.");
+                return Notice.Warning(string.Join(" ", said));
+            }
+            var invoice = _invoices.Get(invoiceId);
+            var (customer, _) = PrepareSend(invoice);   // every refusal, before Stripe emails anything
+            var current = gateway.Invoice(link.StripeId);
+            if (current.AmountRemainingCents != StripeLines.Cents(invoice.BalanceDue))
+                throw new UserFacingException($"Stripe asks for ${Fmt.F2(current.AmountRemainingCents / 100.0)} on invoice {number}, but ${Fmt.F2(invoice.BalanceDue)} is due here. Void it in Stripe and create it again.");
+            var sent = gateway.SendInvoice(link.StripeId, IdempotencyKey("send", invoiceId, link.StripeId, 0));
+            _db.InTransaction((db, tx) => StripeLinks.Save(db, tx, row.Id, now.Data with { Emailed = true, Status = sent.Status, Url = sent.HostedUrl ?? now.Data.Url }));
+            return Notice.Success($"Invoice {number} sent with Stripe: Stripe emailed it to {customer.Data.Email}.");
+        }
+        finally
+        {
+            Monitor.Exit(_syncLock);
+        }
     }
 
     /// <summary>
@@ -371,7 +436,8 @@ public sealed class StripeService
 
             try
             {
-                var sent = SendInvoice(invoiceId);
+                // 2.15: a copy that was created but never emailed is replaced the same way, still not emailed.
+                var sent = SendInvoice(invoiceId, email: link.Data.Emailed);
                 return Notice.Success($"The old Stripe copy ({link.Data.Number ?? link.StripeId}) was voided. {sent.Message}");
             }
             catch (UserFacingException e)
@@ -493,7 +559,7 @@ public sealed class StripeService
         var list = approved.ToList();
         if (list.Count == 0) return null;
         if (!Enabled)
-            return Notice.Warning($"{Plural(list.Count)} approved but not sent: Stripe is off. Turn it on in Settings > Online Payments, then use Send with Stripe on each invoice.");
+            return Notice.Warning($"{Plural(list.Count)} approved but not sent: Stripe is off. Turn it on in Settings > Online Payments, then use Create & Send with Stripe on each invoice.");
         var sent = new List<string>();
         var problems = new List<string>();
         foreach (var i in list)
@@ -744,7 +810,7 @@ public sealed class StripeService
         foreach (var (id, data) in ids)
         {
             var inv = _invoices.Get(id);
-            changed.Add(new ChangedInvoice(id, inv.InvoiceNumber, data.AmountCents / 100.0, inv.BalanceDue));
+            changed.Add(new ChangedInvoice(id, inv.InvoiceNumber, data.AmountCents / 100.0, inv.BalanceDue, data.Emailed));
         }
         return changed;
     }

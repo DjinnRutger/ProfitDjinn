@@ -47,7 +47,7 @@ public static class StripeLines
     public const string RoundingText = "Rounding";
 
     /// <summary>2.12. True for a credit or payments item ProfitDjinn added, not an invoice line.
-    /// (The rounding item is recognised by place: it is always the last.)</summary>
+    /// (Rounding items are recognised in <see cref="FromStripe"/>.)</summary>
     public static bool IsOurs(StripeLine l) =>
         (l.Description == CreditText || l.Description == PaidText) && l.AmountCents < 0;
 
@@ -91,10 +91,10 @@ public static class StripeLines
     /// </summary>
     public static List<InvoiceLineDraft> FromStripe(Invoice invoice, IReadOnlyList<StripeLine> stripeItems, out bool unchanged)
     {
-        // Map and the gateway can each add one rounding item, after everything else (part-cent invoices).
-        var raw = stripeItems.ToList();
-        while (raw.Count > 0 && raw[^1].Description == RoundingText && (raw[^1].Quantity ?? 1m) == 1m)
-            raw.RemoveAt(raw.Count - 1);
+        // Map and the gateway can each add one rounding item of a few cents (part-cent invoices). They
+        // were sent last, but an item added in the Stripe Dashboard comes after them (seen live in
+        // 2.15), so they are dropped wherever they are.
+        var raw = stripeItems.Where(i => !(i.Description == RoundingText && (i.Quantity ?? 1m) == 1m && Math.Abs(i.AmountCents) < 100)).ToList();
         var items = raw.Where(i => !IsOurs(i)).ToList();
         var ours = ItemLines(invoice);
         var used = new bool[ours.Count];

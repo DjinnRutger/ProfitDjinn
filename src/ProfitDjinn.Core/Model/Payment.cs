@@ -14,7 +14,10 @@ public sealed class Payment
     public string? Notes { get; set; } = "";
     public string? CreatedAt { get; set; }
 
-    public string MethodLabel => PaymentMethods.Label(Method);
+    /// <summary>2.15. The type's label from Settings > Payment Types, set where payments are loaded.</summary>
+    public string? TypeLabel { get; set; }
+
+    public string MethodLabel => TypeLabel ?? PaymentMethods.Label(Method);
 }
 
 /// <summary>The stored payment methods (1.x models/payment.py), in the order the dialog lists them.</summary>
