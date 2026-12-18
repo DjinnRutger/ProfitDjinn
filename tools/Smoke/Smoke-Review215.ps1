@@ -175,7 +175,7 @@ try {
       Add-Type -AssemblyName System.Windows.Forms
       [System.Windows.Forms.SendKeys]::SendWait("host")
       Wait-For "Matching items" | Out-Null
-      [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+      [System.Windows.Forms.SendKeys]::SendWait("{DOWN}{ENTER}")   # nothing is preselected: Enter alone picks nothing
       Start-Sleep -Milliseconds 500
       if ((Value-Of "Description") -ne "Monthly hosting") { throw "Picking from the list gave '$(Value-Of "Description")'." }
     }
@@ -186,6 +186,20 @@ try {
     $from = Value-Of "Service from"
     if ($from -ne $lastMonth.ToString('yyyy-MM-dd')) { throw "Service from is '$from', not $($lastMonth.ToString('yyyy-MM-dd'))." }
   }
+  # Only an exact-name fill is taken back; a line picked from the list (-Keys) is the user's choice.
+  if (-not $Keys) { Step "the fill is taken back when the name is shortened, and kept when it is added to" {
+    Type-Into "Description" "Monthly host"
+    Start-Sleep -Milliseconds 300
+    if ((Value-Of "0.00") -ne "" -or (Value-Of "Service from") -ne "") { throw "The fill was not taken back (price '$(Value-Of "0.00")', from '$(Value-Of "Service from")')." }
+    Type-Into "Description" "Monthly hosting"
+    Start-Sleep -Milliseconds 300
+    Type-Into "Description" "Monthly hosting - extra"
+    Start-Sleep -Milliseconds 300
+    if ((Value-Of "0.00") -notin "50.00", "50" -or (Value-Of "Service from") -ne $lastMonth.ToString('yyyy-MM-dd')) { throw "Adding to the name dropped the fill." }
+    Type-Into "Description" "Monthly hosting"
+    Start-Sleep -Milliseconds 300
+    if ((Value-Of "0.00") -notin "50.00", "50") { throw "The price changed going back to the name." }
+  } }
   Step "a second line gets This Month" {
     Click "Add Line"
     Type-Into "Description" "Site visit"

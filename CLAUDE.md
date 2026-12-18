@@ -34,7 +34,7 @@ setting values forward. Keep it: existing databases depend on it.
     `Table` (Bootstrap table look), `LineBuilder`, `SuggestBox`, `BarChart`, `DoughnutChart`.
   - `Themes/`: `Theme.Light/Dark/Terminal.xaml` (same keys each) and `Controls.xaml`.
     `ThemeManager` swaps them and derives the brand brushes from `primary_color`.
-- `tests/ProfitDjinn.Tests`: xUnit, 307 tests including the parity tests (2.15).
+- `tests/ProfitDjinn.Tests`: xUnit, 313 tests including the parity tests (2.15).
 - `docs/port-spec.md` (behaviour) and `docs/design-spec.md` (look). "Fixed in 2.0" in the
   port spec lists every 1.x bug deliberately not copied. Read them before changing a screen.
 
@@ -546,8 +546,15 @@ No 1.x table touched and no settings row added (ParityTests stays 25). Four new 
   off, not emailed, payable by link (card badge "Created in Stripe"). `SendInvoice(id)` on such an
   open link is the later send (`SendCreated`): under the sync lock it syncs that invoice first
   (paid, voided or revised meanwhile: nothing is sent), runs `PrepareSend`, checks Stripe still
-  asks the balance, then `gateway.SendInvoice` (key from the Stripe id: one email). `PushChanges`
-  recreates a never-emailed copy without emailing. Auto-send and Approve & Send still email.
+  asks the balance, then `gateway.SendInvoice` (key from the Stripe id: one email). The card's Send
+  calls `SendCreatedInvoice`, which refuses unless that copy is still open and un-emailed, so a stale
+  page never creates a new one. `PushChanges` recreates a never-emailed copy without emailing, and
+  refuses (voiding nothing) when the method would add an ACH-only or Card-only limit the copy lacks:
+  that is done by hand, Void then Create. Whether a copy is emailed is part of the idempotency stamp.
+  Auto-send and Approve & Send still email.
+- **Changed here, for methods** compares the new method's limit with the open copy's `MethodTypes`,
+  not with the previous side row; the edit form sends a method only when it was changed, so editing
+  an older invoice (no method row) never marks it changed.
 - **Stripe lists invoice lines newest first** (seen live 2026-12-18); `StripeGateway.InvoiceLines`
   reverses them, and `StripeLines.FromStripe` drops our Rounding item (qty 1, under $1) wherever it
   is, because a Dashboard-added item comes after it. Before 2.15 a Dashboard edit of a part-cent
@@ -557,8 +564,10 @@ No 1.x table touched and no settings row added (ParityTests stays 25). Four new 
   test runs show "Would open: <url>" instead of starting a browser (`MainWindow.OpenLink`).
 - **Item dates** (`Rules/ServiceMonth`): `current` / `previous`, counted from the invoice date
   (`LineBuilder.Anchor`). `LineBuilder.Items` lists matches while typing (popup, only with keyboard
-  focus); an exact name fills a blank price and empty dates, and takes them back if the text moves
-  on untouched (`Row.Auto`). **This Month / Last Month** buttons sit on every service-dates row.
+  focus). Nothing is preselected: Tab / Enter pick only after Down / Up or a click, and a pick never
+  replaces a price already on the line. An exact name fills a blank price and empty dates, and takes
+  them back if the name is then edited or shortened with the values untouched (`Row.Auto`); typing on
+  past the full name keeps them. The list sets `Surface` / `Text` itself (no theme style covers ListBox). **This Month / Last Month** buttons sit on every service-dates row.
 - **Filter tabs** are `Ui.FilterTab` (text and badge centred, 8px apart in `Ui.Row(8)`): Invoices,
   Expenses, Purchase Orders, Work Orders.
 - Smoke: `tools/Smoke/Smoke-Review215.ps1` (`-Keys` picks from the item list with real keys);

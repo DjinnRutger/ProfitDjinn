@@ -317,7 +317,7 @@ public class Review215Tests
     }
 
     [Fact]
-    public void Changing_the_method_of_an_open_invoice_marks_it_changed_and_a_created_copy_is_replaced_without_email()
+    public void Changing_the_method_of_an_open_invoice_marks_it_changed_and_is_redone_by_void_then_create()
     {
         var e = Stripe();
         long c = Linked(e, "ach");
@@ -331,7 +331,9 @@ public class Review215Tests
         Assert.True(e.S.Stripe.InvoiceLink(inv)!.Data.ChangedHere);
         Assert.Throws<UserFacingException>(() => e.S.Stripe.SendInvoice(inv));   // Sync replaces it first
 
-        e.S.Stripe.PushChanges(inv);
+        Assert.Contains("Nothing was voided", e.S.Stripe.PushChanges(inv).Message);   // a new limit is not pushed
+        e.S.Stripe.VoidInvoice(inv);
+        e.S.Stripe.SendInvoice(inv, email: false);
         var now = e.S.Stripe.InvoiceLink(inv)!;
         Assert.NotEqual(first, now.StripeId);
         Assert.False(now.Data.Emailed);
@@ -353,6 +355,118 @@ public class Review215Tests
         Assert.Equal(NoticeKind.Success, said!.Kind);
         Assert.True(InStripe(e, inv).Emailed);
         Assert.Equal(new[] { "us_bank_account" }, InStripe(e, inv).PaymentMethodTypes);
+    }
+
+    // ------------------------------------------------------------------ Fable review fixes
+
+    [Fact]
+    public void A_created_copy_whose_lines_change_is_replaced_still_not_emailed()
+    {
+        var e = Stripe();
+        long c = Linked(e, "ach");
+        long inv = Invoice(e.S, c);
+        e.S.Stripe.SendInvoice(inv, email: false);
+        string first = e.S.Stripe.InvoiceLink(inv)!.StripeId;
+        var i = e.S.Invoices.Get(inv);
+        e.S.Invoices.Update(inv, new InvoiceDraft(c, i.InvoiceNumber, i.Date, "", "", "", false, new[] { new InvoiceLineDraft("Lawn care", 1, 175) }));
+        e.S.Stripe.PushChanges(inv);
+        var now = e.S.Stripe.InvoiceLink(inv)!;
+        Assert.NotEqual(first, now.StripeId);
+        Assert.False(now.Data.Emailed);
+        Assert.False(InStripe(e, inv).Emailed);
+        Assert.Equal(new[] { "us_bank_account" }, InStripe(e, inv).PaymentMethodTypes);
+    }
+
+    [Fact]
+    public void A_later_Send_refuses_once_the_created_copy_was_voided_and_creates_nothing()
+    {
+        var e = Stripe();
+        long inv = Invoice(e.S, Linked(e));
+        e.S.Stripe.SendInvoice(inv, email: false);
+        e.Fake.Void(InStripe(e, inv).Id);              // voided in the Dashboard
+        e.S.Stripe.Sync();                             // the background sync sees it; the page is not reloaded
+        Assert.Throws<UserFacingException>(() => e.S.Stripe.SendCreatedInvoice(inv));
+        Assert.Single(e.Fake.Current.Invoices);
+        Assert.Equal(0, e.Fake.Current.Calls.Count(c => c == "send-invoice"));
+    }
+
+    [Fact]
+    public void A_later_Send_after_a_dashboard_revision_sends_nothing()
+    {
+        var e = Stripe();
+        long inv = Invoice(e.S, Linked(e, "ach"));
+        e.S.Stripe.SendInvoice(inv, email: false);
+        var first = InStripe(e, inv);
+        e.Fake.Revise(first.Id, first.Lines.Concat(new[] { new StripeLine("Added in Stripe", 2500) }));
+        var said = e.S.Stripe.SendCreatedInvoice(inv);
+        Assert.Contains("Nothing was sent", said.Message);
+        Assert.Equal(0, e.Fake.Current.Calls.Count(c => c == "send-invoice"));
+        // The revision keeps the ACH limit on the card.
+        Assert.Equal(new[] { "us_bank_account" }, e.S.Stripe.InvoiceLink(inv)!.Data.MethodTypes);
+    }
+
+    [Fact]
+    public void Auto_send_to_an_ach_customer_without_ach_reports_once_and_sends_the_rest()
+    {
+        var e = Stripe();
+        e.Fake.Current.EnabledMethodTypes.Remove("us_bank_account");
+        long achCust = Linked(e, "ach");
+        long other = e.S.Customers.Create(new CustomerDraft("Oak Lane Cafe", "", "", "", "", "", "", "cafe@example.com", "", true)).Id;
+        e.S.Stripe.CreateCustomer(other, despiteSimilar: true);
+        long r1 = e.S.RecurringInvoices.Create(new RecurringInvoiceDraft(achCust, BillingInterval.Month, Today, Today.Day, null, "", "", "", true,
+            new[] { new InvoiceLineDraft("Hosting", 1, 50) })).Id;
+        long r2 = e.S.RecurringInvoices.Create(new RecurringInvoiceDraft(other, BillingInterval.Month, Today, Today.Day, null, "", "", "", true,
+            new[] { new InvoiceLineDraft("Hosting", 1, 50) })).Id;
+        e.S.Stripe.SetAutoSend(r1, true);
+        e.S.Stripe.SetAutoSend(r2, true);
+        var run = e.S.RecurringInvoices.GenerateDue();
+        Assert.Equal(2, run.Created.Count);
+        var said = e.S.Stripe.SendIssued(run.Created)!;
+        Assert.Equal(NoticeKind.Warning, said.Kind);
+        Assert.Single(said.Message.Split("was created but not sent").Skip(1));
+        long achInvoice = run.Created.Single(i => i.RecurringId == r1).InvoiceId;
+        Assert.Null(e.S.Stripe.InvoiceLink(achInvoice));                     // no link written
+        Assert.False(e.S.Invoices.Get(achInvoice).Paid);                     // still issued here
+        Assert.NotNull(e.S.Stripe.InvoiceLink(run.Created.Single(i => i.RecurringId == r2).InvoiceId));
+        Assert.Single(e.Fake.Current.Invoices);
+    }
+
+    [Fact]
+    public void A_push_that_would_change_the_method_limit_voids_nothing()
+    {
+        var e = Stripe();
+        long c = Linked(e, "credit_card");
+        long inv = Invoice(e.S, c);
+        e.S.Stripe.SendInvoice(inv);
+        string first = InStripe(e, inv).Id;
+        var i = e.S.Invoices.Get(inv);
+        e.S.Invoices.Update(inv, new InvoiceDraft(c, i.InvoiceNumber, i.Date, "", "", "", false,
+            new[] { new InvoiceLineDraft("Lawn care", 1, 150) }, "ach"));
+        var said = e.S.Stripe.PushChanges(inv);
+        Assert.Equal(NoticeKind.Warning, said.Kind);
+        Assert.Contains("Nothing was voided", said.Message);
+        Assert.Equal("open", e.Fake.Current.Invoices.Single(x => x.Id == first).Status);
+        Assert.Equal(0, e.Fake.Current.Calls.Count(x => x == "void"));
+    }
+
+    [Fact]
+    public void Editing_an_older_invoice_without_a_method_does_not_mark_it_changed()
+    {
+        var e = Stripe();
+        long c = Linked(e);
+        long inv = Invoice(e.S, c);                           // no preference: no method row
+        e.S.Stripe.SendInvoice(inv);
+        e.S.PaymentTypes.Move(e.S.PaymentTypes.List().Single(t => t.Code == "ach").Id, -3);   // ACH now first
+        e.S.Customers.Update(c, new CustomerDraft("Maple Street HOA", "", "12 Maple St", "Omaha", "NE", "68102", "402-555-0142",
+            "board@maplestreet.example", "", true, PreferredMethod: "credit_card"));
+        var i = e.S.Invoices.Get(inv);
+        var lines = i.Lines.Select(l => new InvoiceLineDraft(l.Description, l.Quantity, l.Amount)).ToList();
+        e.S.Invoices.Update(inv, new InvoiceDraft(c, i.InvoiceNumber, i.Date, "New notes", "", "", false, lines));   // the form sends no method
+        Assert.False(e.S.Stripe.InvoiceLink(inv)!.Data.ChangedHere);
+        e.S.Invoices.Update(inv, new InvoiceDraft(c, i.InvoiceNumber, i.Date, "New notes", "", "", false, lines, "cash"));   // no limit either way
+        Assert.False(e.S.Stripe.InvoiceLink(inv)!.Data.ChangedHere);
+        e.S.Invoices.Update(inv, new InvoiceDraft(c, i.InvoiceNumber, i.Date, "New notes", "", "", false, lines, "ach"));
+        Assert.True(e.S.Stripe.InvoiceLink(inv)!.Data.ChangedHere);
     }
 
     [Fact]

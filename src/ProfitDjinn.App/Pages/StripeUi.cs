@@ -254,7 +254,9 @@ public static class StripeUi
         };
         if (!await shell.OpenDialog(title, glyph, body, button, () => true, primaryGlyph: glyph, maxWidth: 520)) return;
 
-        var notice = await Run(shell, () => store.Stripe.SendInvoice(invoiceId, email: mode != SendMode.Create));
+        var notice = await Run(shell, () => mode == SendMode.SendCreated
+            ? store.Stripe.SendCreatedInvoice(invoiceId)
+            : store.Stripe.SendInvoice(invoiceId, email: mode != SendMode.Create));
         if (notice is not null) shell.Reload(notice);
     }
 

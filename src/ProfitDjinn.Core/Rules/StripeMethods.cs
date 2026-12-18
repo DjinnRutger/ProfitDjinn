@@ -28,11 +28,14 @@ public static class StripeMethods
     };
 
     /// <summary>Whether two methods limit Stripe the same way (both null, or the same list).</summary>
-    public static bool Same(string? a, string? b) =>
-        (For(a), For(b)) switch
+    public static bool Same(string? a, string? b) => SameTypes(For(a), For(b));
+
+    /// <summary>Whether two payment_method_types lists are the same (both null, or equal).</summary>
+    public static bool SameTypes(IReadOnlyList<string>? x, IReadOnlyList<string>? y) =>
+        (x, y) switch
         {
             (null, null) => true,
-            ({ } x, { } y) => x.SequenceEqual(y),
+            ({ } a, { } b) => a.SequenceEqual(b),
             _ => false,
         };
 }

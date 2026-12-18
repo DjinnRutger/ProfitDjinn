@@ -293,7 +293,9 @@ public sealed class StripeService
 
         int attempt = _db.Run(db => PriorSends(db, invoiceId));
         // The method types are part of the key: a retry after changing ACH to Card must not reuse the first request's key.
-        string stamp = invoice.CreatedAt + invoice.InvoiceNumber + (types is null ? "" : "|" + string.Join(",", types));
+        // So is whether it is emailed: a Create in Stripe after a Create & Send that crashed before
+        // its link was saved must not replay the emailed one and store it as not emailed.
+        string stamp = invoice.CreatedAt + invoice.InvoiceNumber + (types is null ? "" : "|" + string.Join(",", types)) + (email ? "" : "|nomail");
         var request = new StripeInvoiceRequest(customer.StripeId, lines, DaysUntilDue, invoice.InvoiceNumber, invoiceId,
             SendEmail: email, IdempotencyKey("inv", invoiceId, stamp, attempt), types);
         var sent = Gateway().CreateInvoice(request);
@@ -311,6 +313,19 @@ public sealed class StripeService
         return email
             ? Notice.Success($"Invoice {invoice.InvoiceNumber} sent with Stripe for ${Fmt.F2(invoice.BalanceDue)}{only}: Stripe emailed it to {customer.Data.Email}.")
             : Notice.Success($"Invoice {invoice.InvoiceNumber} created in Stripe for ${Fmt.F2(invoice.BalanceDue)}{only}, not sent. Check it with Open in Stripe, then use Send with Stripe to email it to {customer.Data.Email}.");
+    }
+
+    /// <summary>
+    /// 2.15. The card's "Send with Stripe" on an invoice created in Stripe: refuses unless that
+    /// invoice is still open, not emailed and not changed here, so a page left open after the copy
+    /// was voided, paid or revised never creates and emails a new one (Fable review).
+    /// </summary>
+    public Notice SendCreatedInvoice(long invoiceId)
+    {
+        string number = InvoiceNumber(invoiceId);
+        if (InvoiceLink(invoiceId) is not { IsOpen: true } open || open.Data.Emailed || open.Data.ChangedHere)
+            throw new UserFacingException($"Invoice {number} is no longer waiting in Stripe to be sent, so nothing was sent. Reload the invoice to see where it stands.");
+        return SendCreated(invoiceId, open);
     }
 
     /// <summary>
@@ -420,6 +435,11 @@ public sealed class StripeService
             }
 
             PrepareSend(_invoices.Get(invoiceId));   // any refusal here leaves Stripe untouched
+            // 2.15 (Fable review): a new ACH-only or Card-only limit could be refused by Stripe after the
+            // void, leaving the customer with no link. That change is done by hand: Void, then Create.
+            var types = StripeMethods.For(_db.Run(db => PaymentTypeService.InvoiceMethod(db, null, invoiceId)));
+            if (types is not null && !StripeMethods.SameTypes(types, link.Data.MethodTypes))
+                return Notice.Warning($"Invoice {number}'s payment method now limits Stripe to {StripeMethods.Describe(types)}, which its Stripe copy does not. Nothing was voided or sent: use Void in Stripe on the invoice, then Create in Stripe again.");
 
             try
             {
@@ -790,7 +810,7 @@ public sealed class StripeService
             db.Execute("UPDATE external_links SET local_id = NULL WHERE id = @rowId", new { rowId }, tx);
             StripeLinks.Save(db, tx, rowId, data with { Status = "void", Settled = true, RevisionChecked = true });
             var newData = new InvoiceLinkData(rev.Number, rev.HostedUrl, rev.Status, rev.Livemode, data.Emailed, rev.TotalCents, invoiceId,
-                ChangedHere: changedHere);
+                ChangedHere: changedHere, MethodTypes: data.MethodTypes);
             StripeLinks.Insert(db, tx, StripeLinks.Invoice, invoiceId, rev.Id, newData);
             return StripeLinks.ByLocal(db, tx, StripeLinks.Invoice, invoiceId)!.Id;
         });

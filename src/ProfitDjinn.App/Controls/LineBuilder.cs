@@ -269,9 +269,13 @@ public sealed class LineBuilder : StackPanel
         {
             PlacementTarget = desc, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, StaysOpen = false,
             AllowsTransparency = true,
-            Child = new Border { Child = list, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(4) }
-                .WithResource(Border.BackgroundProperty, "CardBg").WithResource(Border.BorderBrushProperty, "Border"),
+            Child = new Border { Child = list, BorderThickness = new Thickness(1), Padding = new Thickness(4) }
+                .WithResource(Border.BackgroundProperty, "Surface").WithResource(Border.BorderBrushProperty, "Border")
+                .WithResource(Border.CornerRadiusProperty, "RadiusSmall"),
         };
+        // No theme style covers ListBox: without these the list is white in Dark and Terminal (as RecordPicker).
+        list.SetResourceReference(Control.BackgroundProperty, "Surface");
+        list.SetResourceReference(Control.ForegroundProperty, "Text");
         System.Windows.Automation.AutomationProperties.SetName(list, "Matching items");
         List<LineItemChoice> shown = new();
         bool picking = false;
@@ -282,8 +286,10 @@ public sealed class LineBuilder : StackPanel
             picking = true;
             row.Auto = null;
             desc.Text = c.Description;
-            row.UnitPrice.Text = c.Price;
-            FillDates(row, c, datesLine);
+            // A price already on the line stays (Fable review): picking only fills what is blank.
+            bool priceBlank = row.UnitPrice.Text.Trim() is "" || (double.TryParse(row.UnitPrice.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v == 0);
+            if (priceBlank) row.UnitPrice.Text = c.Price;
+            if (row.From?.Date is null && row.To?.Date is null) FillDates(row, c, datesLine);
             picking = false;
             desc.CaretIndex = desc.Text.Length;
             Touched();
@@ -319,7 +325,10 @@ public sealed class LineBuilder : StackPanel
         {
             if (_suppress || picking || Items is not { Count: > 0 } items) return;
             string text = desc.Text.Trim();
-            // Take back an earlier exact-name fill once the description has moved on.
+            // Typing on past the item's name ("Hosting - January") keeps the fill as the user's own.
+            if (row.Auto is { } kept && text.Length > kept.Description.Length && text.StartsWith(kept.Description, StringComparison.OrdinalIgnoreCase))
+                row.Auto = null;
+            // Take back an earlier exact-name fill once the description has moved on (edited or shortened).
             if (row.Auto is { } auto && !string.Equals(text, auto.Description, StringComparison.OrdinalIgnoreCase))
             {
                 if (row.UnitPrice.Text == auto.Price) row.UnitPrice.Text = "";
@@ -346,7 +355,9 @@ public sealed class LineBuilder : StackPanel
             if (shown.Count == 0 || (shown.Count == 1 && string.Equals(shown[0].Description, text, StringComparison.OrdinalIgnoreCase)))
             { popup.IsOpen = false; return; }
             list.ItemsSource = shown.Select(i => $"{i.Description} \u2014 ${i.Price}").ToList();
-            list.SelectedIndex = 0;
+            // Nothing is preselected (Fable review): Tab and Enter pick only after Down / Up or a click,
+            // so tabbing out of a retyped description never swaps it for an item.
+            list.SelectedIndex = -1;
             popup.MinWidth = desc.ActualWidth;
             popup.IsOpen = true;
         };

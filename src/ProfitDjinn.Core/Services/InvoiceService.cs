@@ -170,12 +170,14 @@ public sealed class InvoiceService
             if (!draft.Paid) invoice.RecalcPaidStatus(_today());
 
             SaveHeader(db, tx, invoice);
-            // 2.15: a method that limits Stripe differently (ACH only, Card only) also needs a new Stripe copy.
+            // 2.15: a method that limits Stripe differently from the open Stripe copy (ACH only, Card only)
+            // also needs a new copy. Compared with what that copy was created with, not with the
+            // previous side row: an older invoice with no method row is not "changed" by being edited.
             if (draft.PaymentMethod is { } method)
             {
-                string? before = PaymentTypeService.InvoiceMethod(db, tx, id);
                 PaymentTypeService.SetInvoiceMethod(db, tx, id, method);
-                if (!StripeMethods.Same(before, method)) linesChanged = true;
+                if (StripeLinks.InvoiceLink(db, tx, id) is { IsOpen: true } open
+                    && !StripeMethods.SameTypes(StripeMethods.For(method), open.Data.MethodTypes)) linesChanged = true;
             }
             if (linesChanged && StripeLinks.MarkChangedHere(db, tx, id))
                 return Notice.Warning($"Invoice {number} updated. Stripe still asks for the old amount: use Sync with Stripe on the invoice to void the Stripe copy and send this version.");
