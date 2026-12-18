@@ -158,8 +158,11 @@ public sealed class InvoiceDetailPage : AppPage
         if (SqlFormat.ParseDateTime(inv.CreatedAt) is { } created)
             Row("Created", Ui.Muted(Ui.Date(DateOnly.FromDateTime(created)), 12.8));
 
-        var side = Ui.Stack(16, Ui.Card(bill, "Bill To", "person-vcard"), Ui.Card(details, "Details", "info-circle"));
-        if (StripeUi.InvoiceCard(Shell, inv) is { } online) side.Children.Insert(0, online);
+        // The Online Payment card goes in when the stack is built: Ui.Stack spaces only those children,
+        // so inserting it afterwards left it touching Bill To.
+        var sideCards = new List<UIElement> { Ui.Card(bill, "Bill To", "person-vcard"), Ui.Card(details, "Details", "info-circle") };
+        if (StripeUi.InvoiceCard(Shell, inv) is { } online) sideCards.Insert(0, online);
+        var side = Ui.Stack(16, sideCards.ToArray());
 
         var page = new StackPanel();
         page.Children.Add(header);
