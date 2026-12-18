@@ -58,7 +58,9 @@ public sealed class BackupPage : AppPage
         var restoreCard = Ui.Card(restoreIntro, "Restore", "upload", "Warning");
 
         // ---- 2.2 receipts: files beside the database, not inside it
-        var right = Ui.Stack(24, dbCard);
+        // Cards are collected first: Ui.Stack spaces only the children it is built with, so a card
+        // added afterwards touched the one above it.
+        var rightCards = new List<UIElement> { dbCard };
         int receipts = Store.Expenses.ReceiptCount();
         if (Store.Expenses.Enabled || receipts > 0)
         {
@@ -70,8 +72,9 @@ public sealed class BackupPage : AppPage
                 Ui.Row(8,
                     Ui.Button("Open Folder", "Btn.OutlinePrimary", "folder2-open", () => OpenFolder(folder), small: true),
                     Ui.Button("Change in Settings", "Btn.OutlineSecondary", "sliders", () => Shell.Navigate(Routes.Settings(Shell, "expenses")), small: true)));
-            right.Children.Add(Ui.Card(receiptBody, "Receipts", "paperclip", "Warning"));
+            rightCards.Add(Ui.Card(receiptBody, "Receipts", "paperclip", "Warning"));
         }
+        var right = Ui.Stack(24, rightCards.ToArray());
 
         page.Children.Add(Ui.Columns(24, (Ui.Star(), Ui.Stack(24, backupCard, restoreCard)), (Ui.Star(), right)));
         Content = page;
