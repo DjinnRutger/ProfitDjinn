@@ -9,6 +9,10 @@ namespace ProfitDjinn.Core.Services;
 /// Stored as "pbkdf2_sha256$iterations$salt$hash" (base64), using .NET's built-in PBKDF2,
 /// so no extra library is needed. It keeps casual eyes out on a shared PC; it does not
 /// encrypt the database file.
+///
+/// 2.12: it can also be a PIN of 4 to 8 digits. One rule covers both: at least 8 characters of
+/// anything, or 4 to 8 digits. Nothing records which kind it is (no new setting, so 1.x and the
+/// settings rows it expects are unchanged); the lock screen asks for "password or PIN".
 /// </summary>
 public sealed class AppPassword
 {
@@ -16,6 +20,8 @@ public sealed class AppPassword
     private const int SaltBytes = 16;
     private const int HashBytes = 32;
     public const int MinimumLength = 8;
+    public const int PinMinimum = 4;
+    public const int PinMaximum = 8;
 
     private readonly SettingsService _settings;
 
@@ -34,11 +40,29 @@ public sealed class AppPassword
     public void Set(string? current, string newPassword, string confirm)
     {
         if (IsSet && !Verify(current ?? "")) throw new UserFacingException("Current password is incorrect.");
-        if ((newPassword ?? "").Length < MinimumLength) throw new UserFacingException($"New password must be at least {MinimumLength} characters.");
+        if (Problem(newPassword) is { } problem) throw new UserFacingException(problem);
         if (newPassword != confirm) throw new UserFacingException("Passwords do not match.");
         if (IsSet && current == newPassword) throw new UserFacingException("New password must be different from the current one.");
         _settings.Set(SettingKeys.AppPasswordHash, Hash(newPassword));
     }
+
+    /// <summary>
+    /// Why the new password or PIN can't be used, or null when it can: at least 8 characters,
+    /// or a PIN of 4 to 8 digits (0-9 only).
+    /// </summary>
+    public static string? Problem(string? newPassword)
+    {
+        string p = newPassword ?? "";
+        if (p.Length >= MinimumLength) return null;
+        if (IsPin(p)) return null;
+        if (p.Length > 0 && p.All(char.IsAsciiDigit))
+            return $"A PIN must be {PinMinimum} to {PinMaximum} digits.";
+        return $"Use at least {MinimumLength} characters, or a PIN of {PinMinimum} to {PinMaximum} digits.";
+    }
+
+    /// <summary>True for 4 to 8 digits, 0-9 only.</summary>
+    public static bool IsPin(string? value) =>
+        value is { Length: >= PinMinimum and <= PinMaximum } && value.All(char.IsAsciiDigit);
 
     /// <summary>Turns the password off. Requires the current one.</summary>
     public void Remove(string current)
