@@ -108,6 +108,12 @@ function Choose-Radio([string] $name) {
   Start-Sleep -Milliseconds 300
 }
 $keyField = "Paste a restricted key (rk_...) or secret key (sk_...)"   # Field names the box after its label
+function Pick([string] $combo, [string] $item) {
+  $c = Wait-For $combo -type ([System.Windows.Automation.ControlType]::ComboBox)
+  try { $c.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($item) }
+  catch { throw "No '$item' in '$combo'." }
+  Start-Sleep -Milliseconds 300
+}
 function Step([string] $what, [scriptblock] $do) {
   Write-Host -NoNewline "  $what ... "
   & $do
@@ -162,8 +168,8 @@ try {
     Click "Invoices"
     Invoke-Link $script:number
   }
-  Step "Send with Stripe offers the existing Stripe customer, not a new one" {
-    Click "Send with Stripe"
+  Step "Create & Send with Stripe offers the existing Stripe customer, not a new one" {
+    Click "Create & Send with Stripe"
     Wait-For "Use Selected" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
     Wait-For "Create a new Stripe customer" -type ([System.Windows.Automation.ControlType]::RadioButton) | Out-Null
     Choose-Radio "Use Stripe customer Smoke Plumbing, LLC office@smokeplumbing.example"
@@ -174,7 +180,7 @@ try {
   Step "the send dialog names who Stripe bills, then sends" {
     Wait-For "BILLING IN STRIPE" | Out-Null
     Wait-For "Smoke Plumbing, LLC" | Out-Null
-    Click "Send"
+    Click "Create & Send"
     Wait-Like "Invoice * sent with Stripe for `$120.00*" | Out-Null
     Wait-For "Waiting in Stripe" | Out-Null
     Wait-For "Copy Link" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
@@ -324,6 +330,34 @@ open(p, "w").write(json.dumps(s, indent=2))
     Click "Match Customers to Stripe"
     Wait-For "Every active customer is linked to Stripe." -seconds 15 | Out-Null
   }
+  Step "an ACH invoice is created in Stripe without email, opened, then sent (2.15)" {
+    Click "Invoices"
+    Click "New Invoice"
+    Wait-For "Save Invoice" -type ([System.Windows.Automation.ControlType]::Button) | Out-Null
+    Start-Sleep -Milliseconds 500
+    Type-Into "Customer" "Smoke Plumbng"
+    Pick "Payment Method" "ACH"
+    Click "Add Line"
+    Type-Into "Description" "Annual inspection"
+    Type-Into "0.00" "200"
+    Click "Save Invoice"
+    $script:achNumber = ((Wait-Like "Invoice * created.").Current.Name -split ' ')[1]
+    Wait-For "Payment Method" | Out-Null     # the saved invoice opens on its own
+    Click "Create in Stripe"
+    Wait-Like "*not emailed*" | Out-Null
+    Click "Create"
+    Wait-Like "Invoice $($script:achNumber) created in Stripe for `$200.00 (ACH only), not sent*" | Out-Null
+    Wait-For "Created in Stripe" | Out-Null
+    Click "Open in Stripe"
+    Wait-Like "Would open: https://dashboard.stripe.com/test/invoices/in_*" | Out-Null
+    Click "Open Invoice"
+    Wait-Like "Would open: https://*" | Out-Null
+    Click "Send with Stripe"
+    Wait-Like "*already sent it from the Stripe Dashboard*" | Out-Null
+    Click "Send"
+    Wait-Like "Invoice $($script:achNumber) sent with Stripe: Stripe emailed it to *" | Out-Null
+    Wait-For "Waiting in Stripe" | Out-Null
+  }
 }
 catch {
   Write-Host ""
@@ -349,7 +383,13 @@ problems = []
 pays = c.execute("select amount, method from payments").fetchall()
 if pays != [(120.0, "stripe"), (90.0, "stripe")]: problems.append(f"payments: {pays}")
 paid = c.execute("select paid from invoices order by id").fetchall()
-if paid != [(1,), (1,)]: problems.append(f"invoices paid: {paid}")
+if paid != [(1,), (1,), (0,)]: problems.append(f"invoices paid: {paid}")
+# 2.15: the ACH invoice: its method saved beside it, created without email, then one separate send.
+method = c.execute("select method from invoice_payment_method where invoice_id = 3").fetchall()
+if method != [("ach",)]: problems.append(f"invoice 3 method: {method}")
+ach = s["Invoices"][4] if len(s["Invoices"]) > 4 else {}
+if (ach.get("Status"), ach.get("PaymentMethodTypes"), ach.get("Emailed"), ach.get("AutoAdvance")) != ("open", ["us_bank_account"], True, False): problems.append(f"ACH Stripe invoice: {ach}")
+if s["Calls"].count("send-invoice") != 1: problems.append(f"send-invoice calls: {s['Calls'].count('send-invoice')}")
 auto = c.execute("select count(*) from stripe_auto_send").fetchone()[0]
 if auto != 1: problems.append(f"auto-send rows: {auto}")
 fee = c.execute("select e.amount, v.name from expenses e join vendors v on v.id = e.vendor_id order by e.id").fetchall()
@@ -357,19 +397,19 @@ if fee != [(3.78, "Stripe"), (2.48, "Stripe")]: problems.append(f"fee expense: {
 fee_paid = c.execute("select round(sum(amount), 2) from expense_payments").fetchone()[0]
 if fee_paid != 6.26: problems.append(f"fee expense paid: {fee_paid}")
 links = sorted(c.execute("select entity, external_id from external_links where local_id is not null").fetchall())
-if [e for e, _ in links] != ["customer", "customer", "customer", "invoice", "invoice", "payment", "payment"]: problems.append(f"links: {links}")
+if [e for e, _ in links] != ["customer", "customer", "customer", "invoice", "invoice", "invoice", "payment", "payment"]: problems.append(f"links: {links}")
 if ("customer", "cus_seedplumb") not in links: problems.append(f"customer linked to {links}")
 if ("customer", "cus_seedbakery") not in links: problems.append(f"Zed Bakery Inc not linked to the existing Stripe customer: {links}")
 # 2.12: exactly one Stripe customer created, from New Customer; the similar one was linked, not duplicated.
 if [x["Name"] for x in s["Customers"]] != ["Smoke Plumbing, LLC", "Zed Bakery", "Smoke Electric Co"]: problems.append(f"Stripe customers: {[x['Name'] for x in s['Customers']]}")
 if s["Calls"].count("create-customer") != 1: problems.append(f"create-customer calls: {s['Calls'].count('create-customer')}")
-if [i["Status"] for i in s["Invoices"]] != ["paid", "void", "void", "paid"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
+if [i["Status"] for i in s["Invoices"]] != ["paid", "void", "void", "paid", "open"]: problems.append(f"Stripe invoices: {[i['Status'] for i in s['Invoices']]}")
 # 2.12: the recurring invoice followed its Dashboard revision ($75), was changed here to $90 and sent
 # again: the revision voided by ProfitDjinn (the only void), the new copy linked and paid.
 rev = c.execute("select l.external_id, (select sum(amount) from invoice_lines where invoice_id = l.local_id) from external_links l where l.entity = 'invoice' and l.local_id = 2").fetchall()
 if rev != [(s["Invoices"][3]["Id"], 90.0)]: problems.append(f"invoice 2's link: {rev}")
 if s["Invoices"][2]["Id"] != "in_smokerev": problems.append(f"Stripe invoices: {[i['Id'] for i in s['Invoices']]}")
-if s["Calls"].count("void") != 1 or s["Calls"].count("create-invoice") != 3: problems.append(f"voids / creates: {s['Calls']}")
+if s["Calls"].count("void") != 1 or s["Calls"].count("create-invoice") != 4: problems.append(f"voids / creates: {s['Calls']}")
 if any(k in open(sys.argv[1], "rb").read().decode("latin-1") for k in ["rk_test_51Smoke"]): problems.append("the key is in the database")
 print("; ".join(problems) if problems else "OK")
 sys.exit(1 if problems else 0)
