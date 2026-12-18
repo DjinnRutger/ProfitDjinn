@@ -379,6 +379,17 @@ public static class StripeUi
         shell.Reload(result.Summary() ?? Notice.Info($"Stripe is up to date for invoice {number}: no new payments or changes."));
     }
 
+    /// <summary>2.12 (review request 4): syncs one customer from their Stripe card.</summary>
+    public static async Task SyncCustomerAsync(MainWindow shell, long customerId)
+    {
+        var store = shell.Store;
+        string name = store.Customers.Get(customerId).Name;
+        var result = await Run(shell, () => store.Stripe.SyncCustomer(customerId));
+        if (result is null) return;
+        if (result.WasBusy) { shell.ShowNotice(result.Summary()!); return; }
+        shell.Reload(result.Summary() ?? Notice.Info($"Stripe is up to date for {name}: details read again, no new payments or changes."));
+    }
+
     /// <summary>The payment page to print on the invoice: the stored link while it is open in Stripe.</summary>
     public static string? PayUrl(MainWindow shell, long invoiceId) =>
         shell.Store.Stripe.Enabled && shell.Store.Stripe.InvoiceLink(invoiceId) is { IsOpen: true } l ? l.Data.Url : null;
@@ -415,6 +426,9 @@ public static class StripeUi
         body.Children.Add(ButtonRow(new[]
         {
             Ui.Button("Open in Stripe", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(DashboardUrl(link.StripeId, link.Data.Livemode)), small: true),
+            // 2.12 (review request 4): their Stripe details, invoices, line edits and payments.
+            Named(Ui.Button("Sync", "Btn.OutlineSecondary", "arrow-repeat", () => _ = SyncCustomerAsync(shell, c.Id), small: true), "Sync with Stripe",
+                "Read this customer's details from Stripe, and their invoices' payments and any edits made in the Stripe Dashboard."),
             Ui.Button("Unlink", "Btn.OutlineDanger", "x-lg", async () =>
             {
                 if (!await shell.Confirm($"Unlink {c.Name} from Stripe customer {link.Data.Name}? Nothing changes in Stripe.", "Unlink", danger: true)) return;

@@ -261,6 +261,21 @@ open(p, "w").write(json.dumps(s, indent=2))
     Wait-Like "1 Stripe payment recorded:*" -seconds 15 | Out-Null
     Wait-For "Paid in Stripe" | Out-Null
   }
+  Step "the customer card's Sync reads Stripe's details again (2.12)" {
+    $email = @"
+import json, sys
+p = sys.argv[1]; s = json.load(open(p))
+[c for c in s["Customers"] if c["Id"] == "cus_seedplumb"][0]["Email"] = "billing@smokeplumbing.example"
+open(p, "w").write(json.dumps(s, indent=2))
+"@
+    Run-Python $email 'email.py' $fake
+    if ($LASTEXITCODE -ne 0) { throw "Could not change the email in the pretend Stripe." }
+    Click "Customers"
+    Invoke-Link "Smoke Plumbng"
+    Click "Sync with Stripe"      # the Stripe card's Sync (accessible name)
+    Wait-For "Stripe is up to date for Smoke Plumbng: details read again, no new payments or changes." -seconds 15 | Out-Null
+    Wait-For "billing@smokeplumbing.example" | Out-Null
+  }
   Step "New Customer with Add Customer to Stripe creates them in Stripe (2.12)" {
     Click "Customers"
     Click "New Customer"
