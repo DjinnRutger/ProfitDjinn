@@ -74,6 +74,7 @@ public partial class MainWindow : Window
 
         PreviewKeyDown += OnPreviewKeyDown;
         MouseDown += OnMouseNav;
+        StartIdleLock();
         Closing += (_, _) => { _ui.CaptureFrom(this, _collapsed); _ui.Save(store.Paths.UiStatePath); };
 
         Navigate(startPage is null ? Routes.Dashboard(this) : Routes.ForNav(this, startPage));
@@ -527,9 +528,17 @@ public partial class MainWindow : Window
 
     private void OnLock(object sender, RoutedEventArgs e) => ShowLock();
 
+    public bool IsLocked => LockLayer.Visibility == Visibility.Visible;
+
+    /// <summary>Windows hidden while locked (the PDF preview), shown again on unlock.</summary>
+    private readonly List<Window> _hiddenByLock = new();
+
     public void ShowLock()
     {
+        if (IsLocked) return;
         CloseDialog(false);
+        foreach (Window w in OwnedWindows)
+            if (w.IsVisible) { w.Hide(); _hiddenByLock.Add(w); }
         LockLayer.Content = new LockScreen(this);
         LockLayer.Visibility = Visibility.Visible;
     }
@@ -538,30 +547,96 @@ public partial class MainWindow : Window
     {
         LockLayer.Visibility = Visibility.Collapsed;
         LockLayer.Content = null;
+        _lastInput = DateTime.UtcNow;
+        foreach (var w in _hiddenByLock) w.Show();
+        _hiddenByLock.Clear();
+        // The start-up lock: build the page fresh and do the start-up work. A later lock (the Lock
+        // button or idle) leaves the page as it was, so a half-typed form is still there (2.16).
+        if (_started) return;
         Reload();
         AfterStart();
     }
 
+    // ------------------------------------------------------------------ idle lock (2.16)
+
+    private DateTime _lastInput = DateTime.UtcNow;
+    private Point? _lastMouse;
+    private System.Windows.Threading.DispatcherTimer? _idleTimer;
+
+    /// <summary>
+    /// Locks the app after Settings > Security's idle minutes without keyboard or mouse input in
+    /// ProfitDjinn, while a password or PIN is set. Input in other programs does not count.
+    /// Test runs (PROFITDJINN_DATA_DIR) can set PROFITDJINN_IDLE_SECONDS to count seconds instead.
+    /// </summary>
+    private void StartIdleLock()
+    {
+        InputManager.Current.PreProcessInput += (_, e) =>
+        {
+            switch (e.StagingItem.Input)
+            {
+                case KeyboardEventArgs or MouseButtonEventArgs or MouseWheelEventArgs or StylusEventArgs or TouchEventArgs:
+                    _lastInput = DateTime.UtcNow;
+                    break;
+                case MouseEventArgs m:
+                    // WPF also raises MouseMove when the layout moves under a still mouse: count real moves only.
+                    var at = m.GetPosition(this);
+                    if (_lastMouse is { } was && (Math.Abs(was.X - at.X) > 1 || Math.Abs(was.Y - at.Y) > 1)) _lastInput = DateTime.UtcNow;
+                    _lastMouse = at;
+                    break;
+            }
+        };
+        _idleTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(IdleUnit.TotalSeconds >= 60 ? 15 : 1) };
+        _idleTimer.Tick += (_, _) =>
+        {
+            if (IsLocked) return;
+            bool set;
+            int minutes;
+            try { set = Store.Password.IsSet; minutes = Store.Password.IdleMinutes; }
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException) { return; }
+            var idle = TimeSpan.FromMinutes((DateTime.UtcNow - _lastInput) / IdleUnit);   // in minutes (seconds in a test run)
+            if (AppPassword.IdleLockDue(set, minutes, idle)) ShowLock();
+        };
+        _idleTimer.Start();
+    }
+
+    private static readonly TimeSpan IdleUnit =
+        Environment.GetEnvironmentVariable("PROFITDJINN_DATA_DIR") is { Length: > 0 } && Environment.GetEnvironmentVariable("PROFITDJINN_IDLE_SECONDS") == "1"
+            ? TimeSpan.FromSeconds(1) : TimeSpan.FromMinutes(1);
+
     /// <summary>Once the window is up (and unlocked): create due recurring invoices and expenses, then the backup reminder.</summary>
     private void AfterStart()
     {
+        _started = true;
         RunRecurringOnce();
         StartStripeSync();
         RemindBackupIfDue();
-        CheckForUpdateOnce();
+        StartUpdateChecks();
     }
+
+    private bool _started;
 
     // ------------------------------------------------------------------ updates (2.3)
 
-    private bool _updateChecked;
+    private System.Windows.Threading.DispatcherTimer? _updateTimer;
 
-    /// <summary>Once per start, at most once a day, in the background: ask GitHub for a newer release.</summary>
-    private async void CheckForUpdateOnce()
+    /// <summary>At start and then every hour (2.16), in the background: ask GitHub for a newer release.</summary>
+    private void StartUpdateChecks()
     {
-        if (_updateChecked || !Store.Updates.DueToday) return;
-        _updateChecked = true;
-        try { await Store.Updates.CheckAsync(); }
-        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException) { return; }   // tries again next start
+        if (_updateTimer is not null) return;
+        _updateTimer = new System.Windows.Threading.DispatcherTimer { Interval = UpdateService.Interval };
+        _updateTimer.Tick += (_, _) => CheckForUpdate();
+        _updateTimer.Start();
+        CheckForUpdate();
+    }
+
+    private async void CheckForUpdate()
+    {
+        try
+        {
+            if (!Store.Updates.Enabled) return;
+            await Store.Updates.CheckAsync();     // never throws for the network; tries again next hour
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException) { return; }
         ShowUpdateBadge();
     }
 

@@ -68,8 +68,10 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
   Dashboard shows this year's net profit. Click any figure (a tile, a month, a category, a
   vendor, a bar or a slice) to see every payment, invoice or expense behind it and how it was
   worked out; each one opens its record.
-- **Settings > Security** sets an optional app password, asked for at start (and by **Lock**
-  in the sidebar). It keeps casual eyes out on a shared PC; it does not encrypt the data.
+- **Settings > Security** sets an optional app password or PIN, asked for at start (and by **Lock**
+  in the sidebar). While one is set, ProfitDjinn also locks itself after 15 minutes with no typing
+  or mouse use in it (2.16; **Lock after** beside the password: 5 minutes to 1 hour, or Never).
+  It keeps casual eyes out on a shared PC; it does not encrypt the data.
 - **Themes**: Light, Dark and Terminal, from the button at the top right or **Settings >
   Appearance**.
 - **Settings > Features** turns Work Orders, the Revenue report, Service Items, Vendors,
@@ -129,7 +131,7 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
 - **Settings** is grouped into sections (Business, Features, Invoices, Payment Types, Purchase Orders, Work Orders, Expenses,
   Online Payments, Appearance, Security, Backup, Updates). Changes are saved with the **Save Changes** bar that
   appears at the bottom when you change something.
-- **Updates**: once a day ProfitDjinn checks GitHub for a newer version and, if there is one,
+- **Updates**: at start and then every hour (2.16) ProfitDjinn checks GitHub for a newer version and, if there is one,
   shows an "Update available" badge at the bottom of the window that opens the release page.
   Nothing about you or your data is sent. Turn it off in **Settings > Updates & About**.
 

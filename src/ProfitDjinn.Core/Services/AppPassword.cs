@@ -64,6 +64,22 @@ public sealed class AppPassword
     public static bool IsPin(string? value) =>
         value is { Length: >= PinMinimum and <= PinMaximum } && value.All(char.IsAsciiDigit);
 
+    // ------------------------------------------------------------------ idle lock (2.16)
+
+    public const int DefaultIdleMinutes = 15;
+
+    /// <summary>The choices Settings offers; 0 is Never.</summary>
+    public static readonly int[] IdleChoices = { 5, 10, 15, 30, 60, 0 };
+
+    /// <summary>Minutes without input before the app locks itself; 0 = never. An odd stored value reads as the default.</summary>
+    public int IdleMinutes =>
+        int.TryParse(_settings.Get(SettingKeys.LockIdleMinutes, DefaultIdleMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture)).Trim(),
+            System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int m) && m <= 1440 ? m : DefaultIdleMinutes;
+
+    /// <summary>True when the app should lock now: a password or PIN is set, idle lock is on, and the idle time has run out.</summary>
+    public static bool IdleLockDue(bool passwordSet, int minutes, TimeSpan idle) =>
+        passwordSet && minutes > 0 && idle >= TimeSpan.FromMinutes(minutes);
+
     /// <summary>Turns the password off. Requires the current one.</summary>
     public void Remove(string current)
     {

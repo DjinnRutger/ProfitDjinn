@@ -13,8 +13,8 @@ public sealed record UpdateCheck(bool Ok, AvailableUpdate? Update, string Messag
 
 /// <summary>
 /// 2.3. "Is there a newer ProfitDjinn?" Asks GitHub for the latest published release of the
-/// public repo, at most once a day, at start, and only while the update_check_enabled
-/// setting is on. Nothing about the user or their data is sent: it is one anonymous GET.
+/// public repo at start and then every hour (2.16; it was once a day before), only while the
+/// update_check_enabled setting is on. Nothing about the user or their data is sent: it is one anonymous GET.
 /// The answer is kept in settings, so the footer badge shows without asking again.
 /// </summary>
 public sealed class UpdateService
@@ -56,8 +56,8 @@ public sealed class UpdateService
     public DateOnly? LastChecked =>
         DateOnly.TryParseExact(_settings.Get(SettingKeys.UpdateLastCheck).Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
 
-    /// <summary>True when the daily check at start should run now.</summary>
-    public bool DueToday => Enabled && LastChecked != _today();
+    /// <summary>How often a running app asks again (2.16). GitHub allows 60 anonymous requests an hour per address.</summary>
+    public static readonly TimeSpan Interval = TimeSpan.FromHours(1);
 
     /// <summary>
     /// Asks GitHub now. Never throws: a network problem comes back as a message and leaves the

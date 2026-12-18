@@ -95,7 +95,7 @@ internal static class Seed
         new(SettingKeys.BackupReminderLast, "", "text", "When the reminder countdown last restarted (auto-managed)", "backup", null),
         new(SettingKeys.ExpensesEnabled, "false", "boolean", "Track vendors, expenses and recurring costs", "expenses", null),
         new(SettingKeys.ReceiptsFolder, "", "text", "Folder for receipt files (empty = the data folder's receipts folder)", "expenses", null),
-        new(SettingKeys.UpdateCheckEnabled, "true", "boolean", "Check GitHub once a day for a newer version", "updates", null),
+        new(SettingKeys.UpdateCheckEnabled, "true", "boolean", "Check GitHub every hour for a newer version", "updates", null),
         new(SettingKeys.UpdateLastCheck, "", "text", "Date of the last update check (auto-managed)", "updates", null),
         new(SettingKeys.UpdateLatestVersion, "", "text", "Latest version found on GitHub (auto-managed)", "updates", null),
         new(SettingKeys.UpdateLatestUrl, "", "text", "Release page of the latest version (auto-managed)", "updates", null),
@@ -113,6 +113,7 @@ internal static class Seed
         new(SettingKeys.CompanyContactLine, "", "text", "Contact line printed under your logo, e.g. Jane Smith, Owner", "invoices", null),
         new(SettingKeys.CompanyServices, "", "text", "Services you offer, one per line, printed as bullets", "invoices", null),
         new(SettingKeys.DocumentLogo, "", "text", "Logo on invoices and purchase orders (auto-managed)", "invoices", null),
+        new(SettingKeys.LockIdleMinutes, "15", "number", "Lock after this many idle minutes while a password or PIN is set (0 = never)", "security", null),
     };
 
     /// <summary>
