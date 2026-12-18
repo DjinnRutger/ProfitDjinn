@@ -34,7 +34,7 @@ setting values forward. Keep it: existing databases depend on it.
     `Table` (Bootstrap table look), `LineBuilder`, `SuggestBox`, `BarChart`, `DoughnutChart`.
   - `Themes/`: `Theme.Light/Dark/Terminal.xaml` (same keys each) and `Controls.xaml`.
     `ThemeManager` swaps them and derives the brand brushes from `primary_color`.
-- `tests/ProfitDjinn.Tests`: xUnit, 286 tests including the parity tests (2.14).
+- `tests/ProfitDjinn.Tests`: xUnit, 307 tests including the parity tests (2.15).
 - `docs/port-spec.md` (behaviour) and `docs/design-spec.md` (look). "Fixed in 2.0" in the
   port spec lists every 1.x bug deliberately not copied. Read them before changing a screen.
 
@@ -515,6 +515,55 @@ A recurring invoice with **Require approval** (`recurring_invoices.require_appro
   never amount / quantity, so a month at quantity 0 shows $0.02. A set total with quantity 0 bills as
   1 x the total.
 - Smoke: `tools/Smoke/Smoke-Meters.ps1`. `MeterTests` covers the billing rules.
+
+## 2.15: review round 2 (payment types, Create in Stripe, item dates)
+
+No 1.x table touched and no settings row added (ParityTests stays 25). Four new tables:
+`payment_types`, `customer_payment_pref`, `invoice_payment_method`, `service_item_dates`.
+
+- **Payment types** (`Services/PaymentTypeService.cs`, Settings > Payment Types): `code` is what
+  `payments.method` / `expense_payments.method` store and never changes; `label` is editable.
+  Starters keep the 1.x codes (`cash`, `check`, `venmo`, `ach`, `credit_card` shown as "Card",
+  `other`), seeded once when the table is created, so a deleted or hidden one never comes back. A
+  new type's code is its label lowercased (1.x shows unknown codes with `str.title()`). Starters
+  and types in use can only be hidden; one must stay shown. `Loader.PaymentLabels` puts the label
+  on payments (`TypeLabel`). `stripe` and `account_credit` are reserved names, never types.
+- **Side rows for 1.x tables** (`customer_payment_pref`, `invoice_payment_method`,
+  `service_item_dates`) carry the parent's `created_at` (items: its description) and are read with
+  an `IS` match, and `Schema.Ensure` sweeps orphans, so a row id reused after a 1.x delete never
+  inherits them. Deletes clear them (`PaymentTypeService.ForgetCustomer/ForgetInvoices`,
+  `ItemService.Delete`): new delete paths must too.
+- **Defaults:** an invoice takes the customer's preferred type when created (form, Bill, recurring
+  `WriteInvoice`); the invoice form follows the customer until the user changes it. Record Payment
+  starts on `PaymentTypes.DefaultFor(invoice, customer)`: invoice method, then preferred, then the
+  first shown type. Existing databases start everyone on Cash (Jon).
+- **Stripe methods** (`Rules/StripeMethods`): `ach` -> `us_bank_account` only, `credit_card` ->
+  `card` only, anything else -> Stripe's default. Sent as `payment_settings.payment_method_types`
+  and stored in the link (`MethodTypes`); part of the idempotency stamp. Changing an open invoice's
+  method marks it `ChangedHere`. Stripe refuses a type the account has not turned on; the fake
+  does the same (`EnabledMethodTypes`), before anything is saved.
+- **Create in Stripe** = `SendInvoice(id, email: false)`: created and finalized, `auto_advance`
+  off, not emailed, payable by link (card badge "Created in Stripe"). `SendInvoice(id)` on such an
+  open link is the later send (`SendCreated`): under the sync lock it syncs that invoice first
+  (paid, voided or revised meanwhile: nothing is sent), runs `PrepareSend`, checks Stripe still
+  asks the balance, then `gateway.SendInvoice` (key from the Stripe id: one email). `PushChanges`
+  recreates a never-emailed copy without emailing. Auto-send and Approve & Send still email.
+- **Stripe lists invoice lines newest first** (seen live 2026-12-18); `StripeGateway.InvoiceLines`
+  reverses them, and `StripeLines.FromStripe` drops our Rounding item (qty 1, under $1) wherever it
+  is, because a Dashboard-added item comes after it. Before 2.15 a Dashboard edit of a part-cent
+  invoice could not be copied; one is still reported, not copied, when the half cent rounds the
+  other way (a real one-cent conflict).
+- **Dashboard links** (`StripePay/StripeUrls`): Open in Stripe, Open Invoice (hosted page). Off-screen
+  test runs show "Would open: <url>" instead of starting a browser (`MainWindow.OpenLink`).
+- **Item dates** (`Rules/ServiceMonth`): `current` / `previous`, counted from the invoice date
+  (`LineBuilder.Anchor`). `LineBuilder.Items` lists matches while typing (popup, only with keyboard
+  focus); an exact name fills a blank price and empty dates, and takes them back if the text moves
+  on untouched (`Row.Auto`). **This Month / Last Month** buttons sit on every service-dates row.
+- **Filter tabs** are `Ui.FilterTab` (text and badge centred, 8px apart in `Ui.Row(8)`): Invoices,
+  Expenses, Purchase Orders, Work Orders.
+- Smoke: `tools/Smoke/Smoke-Review215.ps1` (`-Keys` picks from the item list with real keys);
+  Smoke-Stripe creates an ACH invoice in Stripe, opens it, then sends it. `StripeLiveTests` has a
+  2.15 test (create without email, `invoice.sent` only after Send, ACH and Card limits).
 
 ## 1.x reference (Flask, in legacy/)
 

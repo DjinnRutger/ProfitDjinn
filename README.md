@@ -20,8 +20,18 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
 - **Customer and vendor boxes**: type part of a name and it fills in the rest; a new name
   gets an **Add Customer** / **Add Vendor** button that adds it without leaving the form.
 - **Invoices**: line items, optional service dates per line ("Service: 09/01/26 -
-  09/30/26"), partial payments, overpayments that become account credit, applying credit to
-  another invoice, Preview (see the PDF without saving it), Print and PDF.
+  09/30/26", or **This Month** / **Last Month** for the whole month of the invoice date or the
+  one before), partial payments, overpayments that become account credit, applying credit to
+  another invoice, Preview (see the PDF without saving it), Print and PDF. Typing in a line's
+  description lists matching service items; pick one (or type its full name) to fill in its
+  price and its default service dates.
+- **Payment types** (2.15, **Settings > Payment Types**): Cash, Check, Venmo, ACH, Card and
+  Other to start; add your own (Zelle, Wire...), rename, reorder or hide them. A customer can
+  have a **Preferred Payment Method**: their invoices start on it and **Record Payment** opens
+  on it. Each invoice has its own Payment Method; with Stripe, ACH lets the customer pay only by
+  bank and Card only by card.
+- **Service items** can have **Default Service Dates**: the current month, or last month (in
+  arrears), counted from the invoice's date.
 - **Recurring invoices**: on a customer, **Recurring Invoice** sets up an invoice that repeats
   every month or year: its lines, the first date and the day of the month. ProfitDjinn creates
   each one on its date (the next time it opens), with the next invoice number. Write `{month}`
@@ -81,9 +91,12 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
 - **Recurring revenue**: the Recurring Invoices page shows monthly and yearly recurring
   revenue and active clients.
 - **Online payments with Stripe** (optional, off until you turn it on in **Settings > Online
-  Payments** and paste a key from your own Stripe account). **Send with Stripe** on an invoice
-  creates the same invoice in Stripe, which emails it with a pay-online link (card or bank) and
-  hosts the payment page; the link also prints on the invoice PDF. Recurring invoices can be
+  Payments** and paste a key from your own Stripe account). **Create & Send with Stripe** on an
+  invoice creates the same invoice in Stripe, which emails it with a pay-online link (card or
+  bank) and hosts the payment page; the link also prints on the invoice PDF. **Create in Stripe**
+  (2.15) creates it without emailing it, so you can check it with **Open in Stripe** (your Stripe
+  Dashboard) or **Open Invoice** (the customer's payment page) first, then **Send with Stripe**.
+  It can be paid by its link as soon as it is created. Recurring invoices can be
   sent this way automatically. When the customer pays, ProfitDjinn records the payment and marks
   the invoice paid the next time it syncs (at start, every 15 minutes while open, or **Sync with
   Stripe** on the Invoices page; a desktop app cannot be notified by Stripe, so it asks), and
@@ -113,7 +126,7 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
     asks for (not if Stripe added tax or a discount: then the notice says so).
   - **Sync buttons.** The invoice page's Online Payment card and the customer page's Stripe card
     each have a Sync button for just that invoice or customer.
-- **Settings** is grouped into sections (Business, Features, Invoices, Purchase Orders, Work Orders, Expenses,
+- **Settings** is grouped into sections (Business, Features, Invoices, Payment Types, Purchase Orders, Work Orders, Expenses,
   Online Payments, Appearance, Security, Backup, Updates). Changes are saved with the **Save Changes** bar that
   appears at the bottom when you change something.
 - **Updates**: once a day ProfitDjinn checks GitHub for a newer version and, if there is one,
