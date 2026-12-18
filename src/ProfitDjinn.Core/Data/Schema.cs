@@ -517,6 +517,50 @@ public static class Schema
         """,
     };
 
+    /// <summary>
+    /// 2.13 approval queue. A pending invoice is kept here, not in 1.x's <c>invoices</c>, so 1.x
+    /// (which sums every invoice into receivables) and every 2.x figure never count it, and no
+    /// invoice number is used until it is approved. Its schedule date's run row is written when it
+    /// is made (invoice_id NULL) and gets the invoice id on approval. The meter columns are for
+    /// metered lines (a later version) and unused now.
+    /// </summary>
+    private static readonly string[] PendingInvoiceTables =
+    {
+        """
+        CREATE TABLE IF NOT EXISTS pending_invoices (
+        	id INTEGER NOT NULL,
+        	recurring_id INTEGER NOT NULL,
+        	date DATE NOT NULL,
+        	invoice_date DATE NOT NULL,
+        	customer_id INTEGER NOT NULL,
+        	notes TEXT,
+        	term1 VARCHAR(300),
+        	term2 VARCHAR(300),
+        	status VARCHAR(10) NOT NULL DEFAULT 'pending',
+        	created_at DATETIME,
+        	PRIMARY KEY (id)
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_pending_invoices ON pending_invoices (recurring_id, date)",
+        """
+        CREATE TABLE IF NOT EXISTS pending_invoice_lines (
+        	id INTEGER NOT NULL,
+        	pending_id INTEGER NOT NULL,
+        	position INTEGER NOT NULL,
+        	description VARCHAR(500) NOT NULL,
+        	quantity FLOAT NOT NULL,
+        	amount FLOAT NOT NULL,
+        	service_start DATE,
+        	service_end DATE,
+        	meter_id INTEGER,
+        	meter_period VARCHAR(7),
+        	edited BOOLEAN NOT NULL DEFAULT 0,
+        	PRIMARY KEY (id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_pending_invoice_lines_pending_id ON pending_invoice_lines (pending_id)",
+    };
+
     /// <summary>Run at every start. Safe to run any number of times.</summary>
     public static void Ensure(Database database)
     {
@@ -533,6 +577,7 @@ public static class Schema
             foreach (string sql in Tables26) db.Execute(sql, transaction: tx);
             foreach (string sql in PurchaseOrderTables) db.Execute(sql, transaction: tx);
             foreach (string sql in StripeTables) db.Execute(sql, transaction: tx);
+            foreach (string sql in PendingInvoiceTables) db.Execute(sql, transaction: tx);
             db.Execute("""
                 DELETE FROM invoice_line_service WHERE NOT EXISTS
                     (SELECT 1 FROM invoice_lines l WHERE l.id = invoice_line_service.line_id AND l.invoice_id = invoice_line_service.invoice_id
@@ -565,6 +610,10 @@ public static class Schema
         // 2.5 (a 2.4 table, not a 1.x one).
         if (!Columns(db, tx, "recurring_invoice_lines").Contains("bill_period"))
             db.Execute("ALTER TABLE recurring_invoice_lines ADD COLUMN bill_period BOOLEAN NOT NULL DEFAULT 0", transaction: tx);
+
+        // 2.13 (a 2.4 table, not a 1.x one): the approval queue.
+        if (!Columns(db, tx, "recurring_invoices").Contains("require_approval"))
+            db.Execute("ALTER TABLE recurring_invoices ADD COLUMN require_approval BOOLEAN NOT NULL DEFAULT 0", transaction: tx);
 
         // 2.6 (2.2 tables, not 1.x ones): cost of revenue, and who paid an expense.
         if (!Columns(db, tx, "expense_categories").Contains("cost_of_revenue"))

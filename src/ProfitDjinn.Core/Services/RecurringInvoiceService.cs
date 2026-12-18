@@ -18,7 +18,14 @@ public sealed record RecurringInvoiceDraft(
     string Term1,
     string Term2,
     bool IsActive,
-    IReadOnlyList<InvoiceLineDraft> Lines);
+    IReadOnlyList<InvoiceLineDraft> Lines,
+    bool RequireApproval = false);
+
+/// <summary>2.13. A pending invoice made by a run, for the start-up notice.</summary>
+public sealed record PendingCreated(long PendingId, long RecurringId, string CustomerName, DateOnly Date, double Total);
+
+/// <summary>2.13. What the Pending Approval edit form submits.</summary>
+public sealed record PendingInvoiceDraft(DateOnly? InvoiceDate, string Notes, string Term1, string Term2, IReadOnlyList<InvoiceLineDraft> Lines);
 
 /// <summary>One invoice created from a schedule.</summary>
 public sealed record IssuedInvoice(long InvoiceId, long RecurringId, string InvoiceNumber, string CustomerName, DateOnly Date, double Total);
@@ -35,8 +42,13 @@ public sealed record UpcomingInvoice(RecurringInvoice Schedule, DateOnly Date)
 /// </summary>
 public sealed record RecurringRevenue(double Monthly, double Yearly, int ActiveClients, int Schedules);
 
-/// <summary>What a generation run did: the invoices made, and schedules held back with the reason.</summary>
-public sealed record RecurringInvoiceRun(IReadOnlyList<IssuedInvoice> Created, IReadOnlyList<string> Problems);
+/// <summary>What a generation run did: the invoices made, and schedules held back with the reason.
+/// 2.13: <see cref="Pending"/> lists the ones put in the approval queue instead; they are not
+/// invoices, so nothing that acts on <see cref="Created"/> (sending with Stripe) ever sees them.</summary>
+public sealed record RecurringInvoiceRun(IReadOnlyList<IssuedInvoice> Created, IReadOnlyList<string> Problems)
+{
+    public IReadOnlyList<PendingCreated> Pending { get; init; } = Array.Empty<PendingCreated>();
+}
 
 /// <summary>
 /// 2.4. Recurring invoices: a schedule per customer that creates the same invoice every month
@@ -51,6 +63,11 @@ public sealed record RecurringInvoiceRun(IReadOnlyList<IssuedInvoice> Created, I
 ///
 /// <see cref="Issue"/> is the only place a schedule becomes a real invoice. A future billing
 /// provider (Stripe) hooks in there, keyed on <see cref="RecurringInvoice.CollectionMethod"/>.
+///
+/// 2.13: a schedule with <see cref="RecurringInvoice.RequireApproval"/> makes a pending invoice
+/// for each date instead (<see cref="DraftIn"/>): the date is used up the same way (run row,
+/// generated_through), and <see cref="Approve"/> turns it into the real invoice through the same
+/// writer as <see cref="Issue"/>.
 /// </summary>
 public sealed class RecurringInvoiceService
 {
@@ -84,7 +101,7 @@ public sealed class RecurringInvoiceService
         return new(customerId, BillingInterval.Month, first, 1, null, "",
             _settings.Get(SettingKeys.InvoiceTerm1, "Payment Terms: Due within 30 days"),
             _settings.Get(SettingKeys.InvoiceTerm2),
-            true, Array.Empty<InvoiceLineDraft>());
+            true, Array.Empty<InvoiceLineDraft>(), RequireApproval: false);
     }
 
     /// <summary>
@@ -162,12 +179,12 @@ public sealed class RecurringInvoiceService
         {
             long newId = db.ExecuteScalar<long>("""
                 INSERT INTO recurring_invoices (customer_id, interval, interval_count, start_date, day_of_month, end_date,
-                    notes, term1, term2, collection_method, is_active, generated_through, created_at)
+                    notes, term1, term2, collection_method, is_active, generated_through, created_at, require_approval)
                 VALUES (@CustomerId, @Interval, 1, @StartDate, @DayOfMonth, @EndDate,
-                    @Notes, @Term1, @Term2, @method, @IsActive, NULL, @now);
+                    @Notes, @Term1, @Term2, @method, @IsActive, NULL, @now, @RequireApproval);
                 SELECT last_insert_rowid();
                 """, new { c.CustomerId, c.Interval, c.StartDate, c.DayOfMonth, c.EndDate, c.Notes, c.Term1, c.Term2,
-                    method = CollectionMethod.SendInvoice, c.IsActive, now = SqlFormat.NowUtc() }, tx);
+                    method = CollectionMethod.SendInvoice, c.IsActive, now = SqlFormat.NowUtc(), c.RequireApproval }, tx);
             SaveLines(db, tx, newId, c.Lines);
             return newId;
         });
@@ -185,9 +202,9 @@ public sealed class RecurringInvoiceService
             db.Execute("""
                 UPDATE recurring_invoices SET customer_id = @CustomerId, interval = @Interval, start_date = @StartDate,
                     day_of_month = @DayOfMonth, end_date = @EndDate, notes = @Notes, term1 = @Term1, term2 = @Term2,
-                    is_active = @IsActive, generated_through = @generated
+                    is_active = @IsActive, generated_through = @generated, require_approval = @RequireApproval
                 WHERE id = @id
-                """, new { c.CustomerId, c.Interval, c.StartDate, c.DayOfMonth, c.EndDate, c.Notes, c.Term1, c.Term2, c.IsActive, generated, id }, tx);
+                """, new { c.CustomerId, c.Interval, c.StartDate, c.DayOfMonth, c.EndDate, c.Notes, c.Term1, c.Term2, c.IsActive, generated, c.RequireApproval, id }, tx);
             db.Execute("DELETE FROM recurring_invoice_lines WHERE recurring_id = @id", new { id }, tx);
             SaveLines(db, tx, id, c.Lines);
         });
@@ -211,11 +228,14 @@ public sealed class RecurringInvoiceService
     {
         long customerId = db.ExecuteScalar<long?>("SELECT customer_id FROM recurring_invoices WHERE id = @id", new { id }, tx) ?? throw NotFound();
         int kept = db.ExecuteScalar<int>("SELECT COUNT(*) FROM recurring_invoice_runs WHERE recurring_id = @id AND invoice_id IS NOT NULL", new { id }, tx);
+        int waiting = db.ExecuteScalar<int>("SELECT COUNT(*) FROM pending_invoices WHERE recurring_id = @id", new { id }, tx);
         DeleteSchedules(db, tx, "id = @id", new { id });
         string who = db.ExecuteScalar<string?>("SELECT name FROM customers WHERE id = @customerId", new { customerId }, tx) ?? "a deleted customer";
-        return Notice.Warning(kept == 0
+        string text = kept == 0
             ? $"Recurring invoice for {who} deleted."
-            : $"Recurring invoice for {who} deleted. {(kept == 1 ? "The invoice it already created is" : $"The {kept} invoices it already created are")} kept.");
+            : $"Recurring invoice for {who} deleted. {(kept == 1 ? "The invoice it already created is" : $"The {kept} invoices it already created are")} kept.";
+        if (waiting > 0) text += $" {(waiting == 1 ? "The invoice" : $"The {waiting} invoices")} waiting for approval {(waiting == 1 ? "was" : "were")} discarded.";
+        return Notice.Warning(text);
     });
 
     /// <summary>
@@ -228,7 +248,22 @@ public sealed class RecurringInvoiceService
     {
         var t = Load(db, tx, null, id).SingleOrDefault() ?? throw NotFound();
         RequireNext(t, date);
+        if (t.RequireApproval)
+            throw new UserFacingException($"The recurring invoice for {t.Customer?.Name ?? "this customer"} needs approval, so it can't be issued directly. Use Create for Review: it goes to Pending Approval, where you approve it.");
         return IssueIn(db, tx, t, date);
+    });
+
+    /// <summary>
+    /// 2.13. For a schedule that requires approval: makes the pending invoice for its next date now,
+    /// before the date (the early counterpart of <see cref="Issue"/>). It keeps its scheduled date.
+    /// </summary>
+    public PendingCreated CreateForReview(long id, DateOnly date) => _db.InTransaction((db, tx) =>
+    {
+        var t = Load(db, tx, null, id).SingleOrDefault() ?? throw NotFound();
+        RequireNext(t, date);
+        if (!t.RequireApproval)
+            throw new UserFacingException("This recurring invoice does not need approval. Issue it instead.");
+        return DraftIn(db, tx, t, date);
     });
 
     /// <summary>Passes on the schedule's next date without creating an invoice for it.</summary>
@@ -249,6 +284,7 @@ public sealed class RecurringInvoiceService
     {
         DateOnly today = _today();
         var created = new List<IssuedInvoice>();
+        var pending = new List<PendingCreated>();
         var problems = new List<string>();
         foreach (var t in List().Where(t => t.IsActive))
         {
@@ -270,7 +306,8 @@ public sealed class RecurringInvoiceService
                     {
                         if (db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM recurring_invoice_runs WHERE recurring_id = @Id AND date = @d)", new { t.Id, d }, tx))
                             continue;
-                        created.Add(IssueIn(db, tx, t, d));
+                        if (t.RequireApproval) pending.Add(DraftIn(db, tx, t, d));
+                        else created.Add(IssueIn(db, tx, t, d));
                     }
                 });
             }
@@ -279,7 +316,7 @@ public sealed class RecurringInvoiceService
                 problems.Add($"The recurring invoice for {t.Customer.Name} could not be created: {e.Message}");
             }
         }
-        return new RecurringInvoiceRun(created, problems);
+        return new RecurringInvoiceRun(created, problems) { Pending = pending };
     }
 
     /// <summary>"2 recurring invoices created: INV1043 Maple Street HOA (Nov 01), ..." for the notice at start.</summary>
@@ -292,11 +329,136 @@ public sealed class RecurringInvoiceService
             string more = run.Created.Count > 3 ? $", and {run.Created.Count - 3} more" : "";
             parts.Add($"{run.Created.Count} recurring {Fmt.Plural(run.Created.Count, "invoice")} created: {string.Join(", ", names)}{more}.");
         }
+        if (run.Pending.Count > 0)
+        {
+            var names = run.Pending.Take(3).Select(p => $"{p.CustomerName} ({p.Date.ToString("MMM dd", CultureInfo.InvariantCulture)})");
+            string more = run.Pending.Count > 3 ? $", and {run.Pending.Count - 3} more" : "";
+            parts.Add($"{run.Pending.Count} recurring {Fmt.Plural(run.Pending.Count, "invoice")} waiting for approval: {string.Join(", ", names)}{more}. See Pending Approval on Invoices.");
+        }
         parts.AddRange(run.Problems);
         if (parts.Count == 0) return null;
         string text = string.Join(" ", parts);
         return run.Problems.Count > 0 ? Notice.Warning(text) : Notice.Info(text);
     }
+
+    // ------------------------------------------------------------------ 2.13: the approval queue
+
+    /// <summary>Every invoice waiting for approval, oldest date first; held ones included.</summary>
+    public IReadOnlyList<PendingInvoice> ListPending() => _db.Run(db => LoadPending(db, null, null));
+
+    public PendingInvoice GetPending(long id) =>
+        _db.Run(db => LoadPending(db, null, id).SingleOrDefault()) ?? throw PendingNotFound();
+
+    /// <summary>How many are waiting, and how many of those are held.</summary>
+    public (int Waiting, int Held) PendingCount() => _db.Run(db => (
+        db.ExecuteScalar<int>("SELECT COUNT(*) FROM pending_invoices"),
+        db.ExecuteScalar<int>("SELECT COUNT(*) FROM pending_invoices WHERE status = @Held", new { PendingStatus.Held })));
+
+    /// <summary>
+    /// Approves one: it becomes a real invoice with the next number, the date and lines shown in
+    /// the queue, and the schedule's run row points at it. Nothing is sent: sending with Stripe is
+    /// a separate step the caller takes (Approve &amp; Send), even for a schedule set to send
+    /// automatically. A held invoice can be approved on its own (not by <see cref="ApproveMany"/>).
+    /// </summary>
+    public IssuedInvoice Approve(long pendingId) => _db.InTransaction((db, tx) =>
+    {
+        var p = LoadPending(db, tx, pendingId).SingleOrDefault() ?? throw PendingNotFound();
+        bool active = db.ExecuteScalar<bool?>("SELECT is_active FROM customers WHERE id = @CustomerId", new { p.CustomerId }, tx) ?? false;
+        if (!active) throw new UserFacingException($"{p.Customer?.Name ?? "This customer"} is inactive or deleted. Make the customer active before approving the invoice.");
+        if (p.Lines.Count == 0) throw new UserFacingException("This invoice has no lines. Edit it and add one, or cancel it.");
+        var invoice = new Invoice
+        {
+            InvoiceNumber = _invoices.NextNumber(db, tx),
+            CustomerId = p.CustomerId,
+            Date = p.InvoiceDate,
+            Notes = p.Notes ?? "",
+            Term1 = p.Term1 ?? "",
+            Term2 = p.Term2 ?? "",
+            Lines = p.Lines.Select(l => new InvoiceLine { Description = l.Description, Quantity = l.Quantity, Amount = l.Amount, ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd }).ToList(),
+        };
+        long invoiceId = WriteInvoice(db, tx, invoice);
+        // The run row was written when the pending invoice was made; it now points at the invoice.
+        int linked = db.Execute("UPDATE recurring_invoice_runs SET invoice_id = @invoiceId WHERE recurring_id = @RecurringId AND date = @Date",
+            new { invoiceId, p.RecurringId, p.Date }, tx);
+        if (linked == 0)
+            db.Execute("INSERT INTO recurring_invoice_runs (recurring_id, date, invoice_id, created_at) VALUES (@RecurringId, @Date, @invoiceId, @now)",
+                new { p.RecurringId, p.Date, invoiceId, now = SqlFormat.NowUtc() }, tx);
+        DeletePending(db, tx, "id = @pendingId", new { pendingId });
+        return new IssuedInvoice(invoiceId, p.RecurringId, invoice.InvoiceNumber, p.Customer?.Name ?? "", p.InvoiceDate, PyMath.Sum(invoice.Lines, l => l.Amount));
+    });
+
+    /// <summary>
+    /// Approves several, one transaction each, so one refusal (an inactive customer) does not stop
+    /// the rest. Held invoices are skipped: hold means "not with the others".
+    /// </summary>
+    public (List<IssuedInvoice> Approved, List<string> Problems) ApproveMany(IEnumerable<long> pendingIds)
+    {
+        var approved = new List<IssuedInvoice>();
+        var problems = new List<string>();
+        foreach (long id in pendingIds)
+        {
+            PendingInvoice p;
+            try { p = GetPending(id); }
+            catch (UserFacingException) { continue; }   // approved or cancelled meanwhile
+            if (p.IsHeld) continue;
+            try { approved.Add(Approve(id)); }
+            catch (UserFacingException e) { problems.Add($"{p.Customer?.Name ?? "An invoice"} ({Day(p.Date)}) was not approved: {e.Message}"); }
+        }
+        return (approved, problems);
+    }
+
+    /// <summary>Keeps it in the queue but out of Approve Selected until released.</summary>
+    public Notice Hold(long pendingId) => SetStatus(pendingId, PendingStatus.Held, "held. It stays here, and Approve Selected leaves it out until you release it.");
+
+    public Notice Release(long pendingId) => SetStatus(pendingId, PendingStatus.Pending, "released: it is waiting for approval again.");
+
+    /// <summary>
+    /// Cancels it: no invoice is made for that date. The date stays used up (its run row is kept,
+    /// as when an invoice is deleted), so it is not made again.
+    /// </summary>
+    public Notice Cancel(long pendingId) => _db.InTransaction((db, tx) =>
+    {
+        var p = LoadPending(db, tx, pendingId).SingleOrDefault() ?? throw PendingNotFound();
+        DeletePending(db, tx, "id = @pendingId", new { pendingId });
+        return Notice.Warning($"The {Day(p.Date)} invoice for {p.Customer?.Name ?? "this customer"} was cancelled. No invoice was created, and that date will not be invoiced again.");
+    });
+
+    /// <summary>Changes a pending invoice before it is approved: date, notes, terms and lines.</summary>
+    public Notice UpdatePending(long pendingId, PendingInvoiceDraft draft)
+    {
+        var checks = new Checks();
+        if (draft.InvoiceDate is null) checks.Add("date", Checks.Required);
+        checks.MaxLength("term1", draft.Term1, 300);
+        checks.MaxLength("term2", draft.Term2, 300);
+        var lines = (draft.Lines ?? Array.Empty<InvoiceLineDraft>())
+            .Select(l => l with { Description = (l.Description ?? "").Trim() })
+            .Where(l => l.Description.Length > 0 || l.Amount != 0)
+            .ToList();
+        if (lines.Any(l => l.Description.Length > 500)) checks.Add("lines", "A line description cannot be longer than 500 characters.");
+        InvoiceService.CheckServiceDates(checks, lines);
+        checks.ThrowIfAny();
+        if (lines.Count == 0) throw new UserFacingException("At least one line item is required.");
+        return _db.InTransaction((db, tx) =>
+        {
+            var p = LoadPending(db, tx, pendingId).SingleOrDefault() ?? throw PendingNotFound();
+            db.Execute("UPDATE pending_invoices SET invoice_date = @date, notes = @Notes, term1 = @Term1, term2 = @Term2 WHERE id = @pendingId",
+                new { date = draft.InvoiceDate, Notes = draft.Notes ?? "", Term1 = draft.Term1 ?? "", Term2 = draft.Term2 ?? "", pendingId }, tx);
+            db.Execute("DELETE FROM pending_invoice_lines WHERE pending_id = @pendingId", new { pendingId }, tx);
+            SavePendingLines(db, tx, pendingId, lines.Select(l => new PendingInvoiceLine
+            {
+                Description = l.Description, Quantity = l.Quantity, Amount = PyMath.Round(l.Amount, 2),
+                ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd, Edited = true,
+            }).ToList());
+            return Notice.Success($"Pending invoice for {p.Customer?.Name ?? "this customer"} saved. It is still waiting for approval.");
+        });
+    }
+
+    private Notice SetStatus(long pendingId, string status, string said) => _db.InTransaction((db, tx) =>
+    {
+        var p = LoadPending(db, tx, pendingId).SingleOrDefault() ?? throw PendingNotFound();
+        db.Execute("UPDATE pending_invoices SET status = @status WHERE id = @pendingId", new { status, pendingId }, tx);
+        return Notice.Info($"The {Day(p.Date)} invoice for {p.Customer?.Name ?? "this customer"} {said}");
+    });
 
     // ------------------------------------------------------------------ cascades (foreign keys are off)
 
@@ -304,6 +466,7 @@ public sealed class RecurringInvoiceService
     internal static void DeleteSchedules(SqliteConnection db, SqliteTransaction tx, string where, object args)
     {
         StripePay.StripeLinks.ForgetSchedules(db, tx, where, args);
+        DeletePending(db, tx, $"recurring_id IN (SELECT id FROM recurring_invoices WHERE {where})", args);
         db.Execute($"DELETE FROM recurring_invoice_lines WHERE recurring_id IN (SELECT id FROM recurring_invoices WHERE {where})", args, tx);
         db.Execute($"DELETE FROM recurring_invoice_runs WHERE recurring_id IN (SELECT id FROM recurring_invoices WHERE {where})", args, tx);
         db.Execute($"DELETE FROM recurring_invoices WHERE {where}", args, tx);
@@ -325,13 +488,7 @@ public sealed class RecurringInvoiceService
         // Stripe hook (docs/stripe-readiness.md): a schedule whose collection_method is handled
         // by a provider would hand off here. Today every schedule is send_invoice.
         var invoice = Build(t, d, _invoices.NextNumber(db, tx));
-        long invoiceId = db.ExecuteScalar<long>("""
-            INSERT INTO invoices (invoice_number, customer_id, date, notes, term1, term2, paid, paid_date, credit_applied, created_at)
-            VALUES (@InvoiceNumber, @CustomerId, @Date, @Notes, @Term1, @Term2, 0, NULL, 0, @now);
-            SELECT last_insert_rowid();
-            """, new { invoice.InvoiceNumber, invoice.CustomerId, invoice.Date, invoice.Notes, invoice.Term1, invoice.Term2, now = SqlFormat.NowUtc() }, tx);
-        InvoiceService.InsertLines(db, tx, invoiceId,
-            invoice.Lines.Select(l => new InvoiceLineDraft(l.Description, l.Quantity, l.Amount, l.ServiceStart, l.ServiceEnd)), skipBlank: false, roundAmounts: true);
+        long invoiceId = WriteInvoice(db, tx, invoice);
         db.Execute("INSERT INTO recurring_invoice_runs (recurring_id, date, invoice_id, created_at) VALUES (@Id, @d, @invoiceId, @now)",
             new { t.Id, d, invoiceId, now = SqlFormat.NowUtc() }, tx);
         db.Execute("UPDATE recurring_invoices SET generated_through = @d WHERE id = @Id AND (generated_through IS NULL OR generated_through < @d)",
@@ -339,6 +496,85 @@ public sealed class RecurringInvoiceService
         t.GeneratedThrough = t.GeneratedThrough is { } g && g > d ? g : d;
         return new IssuedInvoice(invoiceId, t.Id, invoice.InvoiceNumber, t.Customer?.Name ?? "", d, PyMath.Sum(invoice.Lines, l => l.Amount));
     }
+
+    /// <summary>The one writer of a recurring (or approved) invoice: the invoice row and its lines.</summary>
+    private static long WriteInvoice(SqliteConnection db, SqliteTransaction tx, Invoice invoice)
+    {
+        long invoiceId = db.ExecuteScalar<long>("""
+            INSERT INTO invoices (invoice_number, customer_id, date, notes, term1, term2, paid, paid_date, credit_applied, created_at)
+            VALUES (@InvoiceNumber, @CustomerId, @Date, @Notes, @Term1, @Term2, 0, NULL, 0, @now);
+            SELECT last_insert_rowid();
+            """, new { invoice.InvoiceNumber, invoice.CustomerId, invoice.Date, invoice.Notes, invoice.Term1, invoice.Term2, now = SqlFormat.NowUtc() }, tx);
+        InvoiceService.InsertLines(db, tx, invoiceId,
+            invoice.Lines.Select(l => new InvoiceLineDraft(l.Description, l.Quantity, l.Amount, l.ServiceStart, l.ServiceEnd)), skipBlank: false, roundAmounts: true);
+        return invoiceId;
+    }
+
+    /// <summary>
+    /// 2.13. The pending counterpart of <see cref="IssueIn"/>: the same invoice, built the same way
+    /// but with no number, kept in the queue. The date is used up exactly as when an invoice is made
+    /// (run row with no invoice yet, generated_through), so it is never made twice.
+    /// </summary>
+    private PendingCreated DraftIn(SqliteConnection db, SqliteTransaction tx, RecurringInvoice t, DateOnly d)
+    {
+        if (db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM recurring_invoice_runs WHERE recurring_id = @Id AND date = @d)", new { t.Id, d }, tx))
+            throw new UserFacingException($"The {Day(d)} invoice for this schedule was already created.");
+        bool active = db.ExecuteScalar<bool?>("SELECT is_active FROM customers WHERE id = @CustomerId", new { t.CustomerId }, tx) ?? false;
+        if (!active) throw new UserFacingException($"{t.Customer?.Name ?? "This customer"} is inactive or deleted. Make the customer active before creating the invoice.");
+
+        var invoice = Build(t, d, number: "");
+        long pendingId = db.ExecuteScalar<long>("""
+            INSERT INTO pending_invoices (recurring_id, date, invoice_date, customer_id, notes, term1, term2, status, created_at)
+            VALUES (@Id, @d, @d, @CustomerId, @Notes, @Term1, @Term2, @status, @now);
+            SELECT last_insert_rowid();
+            """, new { t.Id, d, t.CustomerId, invoice.Notes, invoice.Term1, invoice.Term2, status = PendingStatus.Pending, now = SqlFormat.NowUtc() }, tx);
+        SavePendingLines(db, tx, pendingId, invoice.Lines.Select(l => new PendingInvoiceLine
+        {
+            Description = l.Description, Quantity = l.Quantity, Amount = l.Amount, ServiceStart = l.ServiceStart, ServiceEnd = l.ServiceEnd,
+        }).ToList());
+        db.Execute("INSERT INTO recurring_invoice_runs (recurring_id, date, invoice_id, created_at) VALUES (@Id, @d, NULL, @now)",
+            new { t.Id, d, now = SqlFormat.NowUtc() }, tx);
+        db.Execute("UPDATE recurring_invoices SET generated_through = @d WHERE id = @Id AND (generated_through IS NULL OR generated_through < @d)",
+            new { d, t.Id }, tx);
+        t.GeneratedThrough = t.GeneratedThrough is { } g && g > d ? g : d;
+        return new PendingCreated(pendingId, t.Id, t.Customer?.Name ?? "", d, PyMath.Sum(invoice.Lines, l => l.Amount));
+    }
+
+    private static void SavePendingLines(SqliteConnection db, SqliteTransaction tx, long pendingId, IReadOnlyList<PendingInvoiceLine> lines)
+    {
+        for (int i = 0; i < lines.Count; i++)
+            db.Execute("""
+                INSERT INTO pending_invoice_lines (pending_id, position, description, quantity, amount, service_start, service_end, meter_id, meter_period, edited)
+                VALUES (@pendingId, @i, @Description, @Quantity, @Amount, @ServiceStart, @ServiceEnd, @MeterId, @MeterPeriod, @Edited)
+                """, new { pendingId, i, lines[i].Description, lines[i].Quantity, lines[i].Amount, lines[i].ServiceStart, lines[i].ServiceEnd,
+                    lines[i].MeterId, lines[i].MeterPeriod, lines[i].Edited }, tx);
+    }
+
+    private static void DeletePending(SqliteConnection db, SqliteTransaction tx, string where, object args)
+    {
+        db.Execute($"DELETE FROM pending_invoice_lines WHERE pending_id IN (SELECT id FROM pending_invoices WHERE {where})", args, tx);
+        db.Execute($"DELETE FROM pending_invoices WHERE {where}", args, tx);
+    }
+
+    private static List<PendingInvoice> LoadPending(SqliteConnection db, SqliteTransaction? tx, long? id)
+    {
+        var all = db.Query<PendingInvoice>($"SELECT * FROM pending_invoices WHERE {(id is null ? "1=1" : "id = @id")} ORDER BY date, id", new { id }, tx).ToList();
+        if (all.Count == 0) return all;
+        var ids = all.Select(p => p.Id).ToList();
+        var lines = db.Query<PendingInvoiceLine>("SELECT * FROM pending_invoice_lines WHERE pending_id IN @ids ORDER BY position, id", new { ids }, tx)
+            .ToLookup(l => l.PendingId);
+        var customerIds = all.Select(p => p.CustomerId).Distinct().ToList();
+        var customers = db.Query<Customer>("SELECT * FROM customers WHERE id IN @customerIds", new { customerIds }, tx).ToDictionary(c => c.Id);
+        foreach (var p in all)
+        {
+            p.Lines = lines[p.Id].ToList();
+            p.Customer = customers.GetValueOrDefault(p.CustomerId);
+        }
+        return all;
+    }
+
+    private static UserFacingException PendingNotFound() =>
+        new("That pending invoice is no longer waiting. It may have been approved or cancelled.");
 
     /// <summary>The invoice a schedule makes on a date. Amounts are rounded to cents as saved.</summary>
     private static Invoice Build(RecurringInvoice t, DateOnly d, string number)
