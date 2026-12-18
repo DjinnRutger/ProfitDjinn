@@ -585,8 +585,12 @@ No 1.x table touched and no settings row added (ParityTests stays 25). Four new 
   that really move: WPF raises MouseMove for layout changes under a still mouse); input in other
   programs does not count. `AppPassword.IdleLockDue` is the rule.
 - **Unlock no longer reloads the page** except for the start-up lock, so a form left half-typed when
-  the idle lock (or the Lock button) fired is still there. Locking hides owned windows (the PDF
-  preview) and closes an open dialog (as Lock always did); unlock shows the windows again.
+  the idle lock (or the Lock button) fired is still there. So the page must be unreachable while
+  locked: `ShowLock` disables every `Root` child but `LockLayer` (re-enabled on unlock), the lock
+  screen cycles Tab, and `OnPreviewKeyDown` / `OnMouseNav` do nothing (no Back, Forward, F5).
+  Locking closes the PDF preview (modal, `ShowDialog`: hiding it would end the dialog anyway) and
+  an open dialog, as Lock always did. While a Windows dialog (file picker, message box) has the
+  window disabled, the idle lock waits for it to close.
 - Test runs (`PROFITDJINN_DATA_DIR`) can set `PROFITDJINN_IDLE_SECONDS=1` so idle minutes count as
   seconds. Smoke: `tools/Smoke/Smoke-Lock216.ps1`.
 

@@ -183,6 +183,7 @@ public partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (IsLocked) return;   // no Back, Forward or Reload behind the lock screen
         if (DialogLayer.Visibility == Visibility.Visible)
         {
             if (e.Key == Key.Escape) { CloseDialog(false); e.Handled = true; }
@@ -196,6 +197,7 @@ public partial class MainWindow : Window
 
     private void OnMouseNav(object sender, MouseButtonEventArgs e)
     {
+        if (IsLocked) return;
         if (e.ChangedButton == MouseButton.XButton1) Back();
         else if (e.ChangedButton == MouseButton.XButton2) Forward();
     }
@@ -530,15 +532,17 @@ public partial class MainWindow : Window
 
     public bool IsLocked => LockLayer.Visibility == Visibility.Visible;
 
-    /// <summary>Windows hidden while locked (the PDF preview), shown again on unlock.</summary>
-    private readonly List<Window> _hiddenByLock = new();
+    /// <summary>What the lock disabled, so the keyboard cannot reach the page beneath (2.16); re-enabled on unlock.</summary>
+    private readonly List<UIElement> _disabledByLock = new();
 
     public void ShowLock()
     {
         if (IsLocked) return;
         CloseDialog(false);
-        foreach (Window w in OwnedWindows)
-            if (w.IsVisible) { w.Hide(); _hiddenByLock.Add(w); }
+        // The PDF preview is modal (ShowDialog): close it rather than leave it above the lock screen.
+        foreach (Window w in OwnedWindows.Cast<Window>().ToList()) w.Close();
+        foreach (UIElement child in Root.Children)
+            if (child != LockLayer && child.IsEnabled) { child.IsEnabled = false; _disabledByLock.Add(child); }
         LockLayer.Content = new LockScreen(this);
         LockLayer.Visibility = Visibility.Visible;
     }
@@ -548,8 +552,8 @@ public partial class MainWindow : Window
         LockLayer.Visibility = Visibility.Collapsed;
         LockLayer.Content = null;
         _lastInput = DateTime.UtcNow;
-        foreach (var w in _hiddenByLock) w.Show();
-        _hiddenByLock.Clear();
+        foreach (var e in _disabledByLock) e.IsEnabled = true;
+        _disabledByLock.Clear();
         // The start-up lock: build the page fresh and do the start-up work. A later lock (the Lock
         // button or idle) leaves the page as it was, so a half-typed form is still there (2.16).
         if (_started) return;
@@ -589,6 +593,8 @@ public partial class MainWindow : Window
         _idleTimer.Tick += (_, _) =>
         {
             if (IsLocked) return;
+            // A Windows dialog (file picker, message box) has the window disabled: wait until it closes.
+            if (OwnedWindows.Count == 0 && !IsWindowEnabled(new System.Windows.Interop.WindowInteropHelper(this).Handle)) return;
             bool set;
             int minutes;
             try { set = Store.Password.IsSet; minutes = Store.Password.IdleMinutes; }
@@ -598,6 +604,9 @@ public partial class MainWindow : Window
         };
         _idleTimer.Start();
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hWnd);
 
     private static readonly TimeSpan IdleUnit =
         Environment.GetEnvironmentVariable("PROFITDJINN_DATA_DIR") is { Length: > 0 } && Environment.GetEnvironmentVariable("PROFITDJINN_IDLE_SECONDS") == "1"

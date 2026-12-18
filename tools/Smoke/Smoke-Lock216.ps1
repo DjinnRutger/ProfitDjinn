@@ -8,9 +8,14 @@
   PROFITDJINN_DATA_DIR) the minutes count as seconds, so the app locks within a few seconds.
   Unlocks with the PIN and checks the unsaved change is still on the page, then sets Never and
   checks it stays unlocked. Checks the database with Python. Off-screen, never takes focus.
+
+  -Keys also types with real keystrokes after the lock fires (Tab, letters, Enter) and checks they
+  reach only the PIN box, never the form beneath. The window is then on screen and takes focus for
+  a few seconds; run it before a release, after telling Jon.
 #>
 param(
   [Parameter(Mandatory)] [string] $Exe,
+  [switch] $Keys,
   [string] $DataDir = (Join-Path $env:TEMP ("profitdjinn-lock216-" + [guid]::NewGuid().ToString("N")))
 )
 $ErrorActionPreference = 'Stop'
@@ -35,7 +40,7 @@ $psi.Arguments = "--page settings"
 $psi.EnvironmentVariables["PROFITDJINN_IDLE_SECONDS"] = "1"   # test runs only: idle minutes count as seconds
 $psi.UseShellExecute = $false
 $psi.EnvironmentVariables["PROFITDJINN_DATA_DIR"] = $DataDir
-$psi.EnvironmentVariables["PROFITDJINN_OFFSCREEN"] = "1"
+if (-not $Keys) { $psi.EnvironmentVariables["PROFITDJINN_OFFSCREEN"] = "1" }
 $proc = [System.Diagnostics.Process]::Start($psi)
 for ($i = 0; $i -lt 80 -and $proc.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $proc.Refresh() }
 if ($proc.MainWindowHandle -eq 0) { throw "No window." }
@@ -109,6 +114,14 @@ function Step([string] $what, [scriptblock] $do) {
 }
 
 
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class SmokeWin216 {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+}
+"@
 function Is-Locked { (Find-All "Unlock" ([System.Windows.Automation.ControlType]::Button)).Count -gt 0 }
 
 try {
@@ -142,7 +155,25 @@ try {
     $v = Choice-Of "Lock after"
     if ($v -ne "30 minutes") { throw "The page was rebuilt: Lock after is '$v'." }
   }
+  if ($Keys) { Step "real keys after the lock reach only the PIN box" {
+    Click "Business settings"
+    Type-Into "Business name" "Keep Me"
+    [SmokeWin216]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
+    (Wait-For "Business name" -type ([System.Windows.Automation.ControlType]::Edit)).SetFocus()
+    [System.Windows.Forms.SendKeys]::SendWait("{END}")
+    for ($i = 0; $i -lt 60 -and -not (Is-Locked); $i++) { Start-Sleep -Milliseconds 250 }
+    if (-not (Is-Locked)) { throw "Not locked." }
+    [SmokeWin216]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
+    [System.Windows.Forms.SendKeys]::SendWait("ZZ{TAB}{TAB}{TAB}QQ{TAB}%{LEFT}{F5}{ENTER}")
+    Wait-Like "That password or PIN is not right*" | Out-Null
+    Type-Into "Password or PIN" "4821"
+    Click "Unlock"
+    Start-Sleep -Milliseconds 300
+    $v = Value-Of "Business name"
+    if ($v -ne "Keep Me") { throw "The form beneath changed: Business name is '$v'." }
+  } }
   Step "Never: stays unlocked" {
+    Click "Security & Lock Screen settings"
     Pick "Lock after" "Never"
     Click "Save Changes"
     Start-Sleep -Seconds 8
