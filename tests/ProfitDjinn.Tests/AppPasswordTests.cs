@@ -68,4 +68,33 @@ public class AppPasswordTests
         Assert.Equal("Passwords do not match.", Assert.Throws<UserFacingException>(() => s.Password.Set("4821", "5555", "5556")).Message);
         Assert.True(s.Password.Verify("4821"));
     }
+
+    // 2.16: idle lock.
+    [Fact]
+    public void Idle_lock_defaults_to_15_minutes_and_reads_odd_values_as_the_default()
+    {
+        var s = NewStore();
+        Assert.Equal("15", s.Settings.Get(SettingKeys.LockIdleMinutes));
+        Assert.Equal(15, s.Password.IdleMinutes);
+        s.Settings.Set(SettingKeys.LockIdleMinutes, "0");
+        Assert.Equal(0, s.Password.IdleMinutes);
+        s.Settings.Set(SettingKeys.LockIdleMinutes, "30");
+        Assert.Equal(30, s.Password.IdleMinutes);
+        foreach (var odd in new[] { "", "abc", "-5", "99999" })
+        {
+            s.Settings.Set(SettingKeys.LockIdleMinutes, odd);
+            Assert.Equal(15, s.Password.IdleMinutes);
+        }
+        Assert.Contains(15, AppPassword.IdleChoices);
+        Assert.Contains(0, AppPassword.IdleChoices);
+    }
+
+    [Theory]
+    [InlineData(true, 15, 14.9, false)]
+    [InlineData(true, 15, 15, true)]
+    [InlineData(true, 5, 60, true)]
+    [InlineData(false, 15, 60, false)]   // no password: never locks
+    [InlineData(true, 0, 600, false)]    // Never
+    public void Idle_lock_is_due_only_with_a_password_and_after_the_minutes(bool set, int minutes, double idle, bool due) =>
+        Assert.Equal(due, AppPassword.IdleLockDue(set, minutes, TimeSpan.FromMinutes(idle)));
 }

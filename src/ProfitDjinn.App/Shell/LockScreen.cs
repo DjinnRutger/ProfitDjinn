@@ -107,6 +107,7 @@ public sealed class LockScreen : Grid
             column.Children.Add(prompt);
         }
         Children.Add(column);
+        KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Cycle);   // Tab stays on the lock screen
         Loaded += (_, _) => _password.Focus();
     }
 

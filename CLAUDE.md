@@ -34,7 +34,7 @@ setting values forward. Keep it: existing databases depend on it.
     `Table` (Bootstrap table look), `LineBuilder`, `SuggestBox`, `BarChart`, `DoughnutChart`.
   - `Themes/`: `Theme.Light/Dark/Terminal.xaml` (same keys each) and `Controls.xaml`.
     `ThemeManager` swaps them and derives the brand brushes from `primary_color`.
-- `tests/ProfitDjinn.Tests`: xUnit, 313 tests including the parity tests (2.15).
+- `tests/ProfitDjinn.Tests`: xUnit, 319 tests including the parity tests (2.16).
 - `docs/port-spec.md` (behaviour) and `docs/design-spec.md` (look). "Fixed in 2.0" in the
   port spec lists every 1.x bug deliberately not copied. Read them before changing a screen.
 
@@ -164,7 +164,7 @@ tables (`vendors`, `expense_categories`, `expenses`, `expense_payments`, `expens
   a child `Children.Add`ed later gets no gap (the Backup cards and the invoice page's Online
   Payment card touched for that reason until 2.12). Build the list first, or use `Ui.Row`.
 - **Update check** (`Services/UpdateService.cs`): GitHub API `releases/latest` for the public
-  repo, once a day at start, only while `update_check_enabled` is on. The answer is stored in
+  repo, at start and every hour after (`UpdateService.Interval`, 2.16), only while `update_check_enabled` is on. The answer is stored in
   settings; `MainWindow.ShowUpdateBadge` draws the footer badge from it, and only github.com
   links are opened. "Latest" skips pre-releases, so **publish new versions as full releases**
   with the asset named `ProfitDjinn.exe`, or the badge and the README download link never
@@ -330,7 +330,7 @@ Expenses or behind **Bank accounts** (Settings > Features, `banking_enabled`, of
   months up to today (`ReportService.TopCustomers`), whatever year is selected. The doughnut still
   follows the selected period.
 - Smoke: `tools/Smoke/Smoke-PurchaseOrders.ps1`. `ParityTests` counts the settings rows a 1.x
-  database gains (24 since 2.9, 25 since 2.14).
+  database gains (24 since 2.9, 25 since 2.14, 26 since 2.16).
 
 ## 2.10: Stripe pay-online links
 
@@ -573,6 +573,26 @@ No 1.x table touched and no settings row added (ParityTests stays 25). Four new 
 - Smoke: `tools/Smoke/Smoke-Review215.ps1` (`-Keys` picks from the item list with real keys);
   Smoke-Stripe creates an ACH invoice in Stripe, opens it, then sends it. `StripeLiveTests` has a
   2.15 test (create without email, `invoice.sent` only after Send, ACH and Card limits).
+
+## 2.16: hourly update check, idle lock
+
+- The update check runs at start and then every hour from a `DispatcherTimer` in `MainWindow`
+  (`StartUpdateChecks`); `DueToday` is gone. `update_last_check` still holds a date only.
+- **Idle lock:** `lock_idle_minutes` (seeded `15`, ParityTests now counts 26 settings rows), shown as
+  **Lock after** beside the password in Settings > Security only while a password or PIN is set
+  (`AppPassword.IdleChoices` 5/10/15/30/60/Never=0; an odd value reads as 15). `MainWindow` tracks
+  input in ProfitDjinn through `InputManager.PreProcessInput` (keys, buttons, wheel, and mouse moves
+  that really move: WPF raises MouseMove for layout changes under a still mouse); input in other
+  programs does not count. `AppPassword.IdleLockDue` is the rule.
+- **Unlock no longer reloads the page** except for the start-up lock, so a form left half-typed when
+  the idle lock (or the Lock button) fired is still there. So the page must be unreachable while
+  locked: `ShowLock` disables every `Root` child but `LockLayer` (re-enabled on unlock), the lock
+  screen cycles Tab, and `OnPreviewKeyDown` / `OnMouseNav` do nothing (no Back, Forward, F5).
+  Locking closes the PDF preview (modal, `ShowDialog`: hiding it would end the dialog anyway) and
+  an open dialog, as Lock always did. While a Windows dialog (file picker, message box) has the
+  window disabled, the idle lock waits for it to close.
+- Test runs (`PROFITDJINN_DATA_DIR`) can set `PROFITDJINN_IDLE_SECONDS=1` so idle minutes count as
+  seconds. Smoke: `tools/Smoke/Smoke-Lock216.ps1`.
 
 ## 1.x reference (Flask, in legacy/)
 

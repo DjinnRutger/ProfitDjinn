@@ -34,6 +34,7 @@ public sealed class SettingsPage : AppPage
         SettingKeys.UpdateLastCheck, SettingKeys.UpdateLatestVersion, SettingKeys.UpdateLatestUrl,
         SettingKeys.LoginLogo, SettingKeys.AppIconImage, SettingKeys.DocumentLogo,
         SettingKeys.StripeLastSync, SettingKeys.StripeInstallId,
+        SettingKeys.LockIdleMinutes,   // 2.16: its own control beside the password, shown only while one is set
     };
 
     /// <summary>1.x / 2.0 category names that links still use, and the section each now lives in.</summary>
@@ -645,6 +646,7 @@ public sealed class SettingsPage : AppPage
         return Ui.Stack(0,
             Group("App password or PIN"),
             PasswordRow(),
+            IdleLockRow(),
             Group("Lock screen"),
             Ui.Field("Logo position", LayoutPicker(SettingKeys.LoginLogoLayout, Store.Settings.Get(SettingKeys.LoginLogoLayout))),
             ImageRow("Lock screen logo", "A PNG shown on the lock screen instead of the built-in genie.", Store.Paths.LoginLogoPath,
@@ -724,7 +726,7 @@ public sealed class SettingsPage : AppPage
 
         return Ui.Stack(0,
             SwitchRow(SettingKeys.UpdateCheckEnabled, "Check for updates",
-                "Once a day, ProfitDjinn asks GitHub whether a newer version is out and shows a badge at the bottom of the window. Nothing about you or your data is sent.", sw),
+                "At start and then every hour, ProfitDjinn asks GitHub whether a newer version is out and shows a badge at the bottom of the window. Nothing about you or your data is sent.", sw),
             Ui.Stack(10, status, Ui.Row(8, check, view)).Margin(0, 0, 0, 20),
             Group("About"),
             about);
@@ -894,7 +896,7 @@ public sealed class SettingsPage : AppPage
         var form = new StackPanel();
         form.Children.Add(Ui.Muted(pw.IsSet
             ? "ProfitDjinn asks for this password or PIN when it starts. Enter the current one to change it or turn it off. The new one can be a password or a PIN."
-            : "Optional. Use a password of 8 or more characters, or a PIN of 4 to 8 digits. When set, ProfitDjinn asks for it at start, and Lock in the sidebar locks the app. It keeps casual eyes out on a shared PC; it does not encrypt the data.", 13)
+            : "Optional. Use a password of 8 or more characters, or a PIN of 4 to 8 digits. When set, ProfitDjinn asks for it at start, locks itself when left idle, and Lock in the sidebar locks the app. It keeps casual eyes out on a shared PC; it does not encrypt the data.", 13)
             .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 12));
         if (pw.IsSet) form.Children.Add(Ui.Field("Current password or PIN", current));
         form.Children.Add(Ui.Columns(16,
@@ -923,6 +925,25 @@ public sealed class SettingsPage : AppPage
             }, small: true).Margin(8, 0, 0, 0));
         form.Children.Add(buttons.Margin(0, 0, 0, 20));
         return form;
+    }
+
+    /// <summary>
+    /// 2.16. "Lock after" beside the password: minutes without input in ProfitDjinn before it locks
+    /// itself. Shown only while a password or PIN is set; saved with the page's Save button.
+    /// </summary>
+    private FrameworkElement IdleLockRow()
+    {
+        if (!Store.Password.IsSet) return new Border();
+        var options = AppPassword.IdleChoices
+            .Select(m => (m.ToString(CultureInfo.InvariantCulture), m == 0 ? "Never" : m == 60 ? "1 hour" : $"{m} minutes"))
+            .ToList();
+        return new Border
+        {
+            Padding = new Thickness(0, 0, 0, 20),
+            Child = Choice(SettingKeys.LockIdleMinutes, "Lock after", options,
+                Store.Password.IdleMinutes.ToString(CultureInfo.InvariantCulture),
+                hint: "Locks ProfitDjinn when there has been no typing or mouse use in it for this long. Default 15 minutes."),
+        };
     }
 
     /// <summary>Rebuilds the page on the section being shown.</summary>

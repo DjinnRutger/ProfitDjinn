@@ -33,6 +33,9 @@ public static class SettingKeys
     /// <summary>2.0. PBKDF2 hash of the optional app password; empty means none.</summary>
     public const string AppPasswordHash = "app_password_hash";
 
+    /// <summary>2.16. Minutes without input before the app locks itself while a password or PIN is set; 0 = never.</summary>
+    public const string LockIdleMinutes = "lock_idle_minutes";
+
     /// <summary>2.0. light, dark or terminal. In 1.x the theme was per user.</summary>
     public const string Theme = "theme";
 
