@@ -153,6 +153,10 @@ public sealed class InvoiceDetailPage : AppPage
         if (inv.BalanceDue > 0) Row("Balance Due", Strong(Ui.Money(inv.BalanceDue), "DangerText"));
         if (inv.CreditAmount > 0) Row("Account Credit", Strong(Ui.Money(inv.CreditAmount), "Warning"));
         Row("Status", Ui.Badge(inv.StatusLabel, DashboardPage.InvoiceBadge(inv)));
+        // 2.15: set from the customer's preferred type or on the form; older invoices have none.
+        if (Store.PaymentTypes.InvoiceMethod(inv.Id) is { } method)
+            // The Online Payment card says "ACH only" / "Card only"; this column is too narrow for it.
+            Row("Payment Method", Ui.Text(Store.PaymentTypes.Label(method), "Body", 14.4));
         if (inv.Payments.Count > 0) Row("Paid Via", Ui.Text(inv.PaidVia, "Body", 14.4).Also(t => t.TextWrapping = TextWrapping.Wrap));
         if (inv.PaidDate is { } pd) Row("Paid On", Ui.Text(Ui.Date(pd), "Body", 14.4));
         if (SqlFormat.ParseDateTime(inv.CreatedAt) is { } created)

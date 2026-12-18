@@ -25,6 +25,9 @@ public sealed class FakeStripeGateway : IStripeGateway
 
         /// <summary>When set, every call fails as if Stripe could not be reached.</summary>
         public bool Offline { get; set; }
+
+        /// <summary>2.15. The payment methods turned on in the account (Stripe refuses an invoice limited to any other).</summary>
+        public List<string> EnabledMethodTypes { get; set; } = new() { "card", "us_bank_account" };
     }
 
     public sealed class FakeCustomer
@@ -44,6 +47,10 @@ public sealed class FakeStripeGateway : IStripeGateway
         public string Customer { get; set; } = "";
         public string Status { get; set; } = "draft";
         public bool Emailed { get; set; }
+        /// <summary>2.15. payment_settings.payment_method_types; null for the account's own choice.</summary>
+        public List<string>? PaymentMethodTypes { get; set; }
+        /// <summary>2.15. As Stripe: finalizing with auto_advance on would later email it by itself. ProfitDjinn never does.</summary>
+        public bool AutoAdvance { get; set; }
         public List<StripeLine> Lines { get; set; } = new();
         public List<FakePayment> Payments { get; set; } = new();
 
@@ -89,10 +96,13 @@ public sealed class FakeStripeGateway : IStripeGateway
     });
 
     /// <summary>The customer pays the invoice's remaining amount online.</summary>
-    public FakePayment Pay(string invoiceId, long? feeCents = 59, long? amountCents = null) => Change(s =>
+    public FakePayment Pay(string invoiceId, long? feeCents = 59, long? amountCents = null, string? with = null) => Change(s =>
     {
         var i = s.Invoices.Single(x => x.Id == invoiceId);
         if (i.Status != "open") throw new InvalidOperationException($"Fake invoice {invoiceId} is {i.Status}.");
+        // 2.15: the payment page offers only the invoice's methods.
+        if (with is not null && i.PaymentMethodTypes is { } allowed && !allowed.Contains(with))
+            throw new InvalidOperationException($"Fake invoice {invoiceId} accepts only {string.Join(", ", allowed)}, not {with}.");
         var p = new FakePayment
         {
             Id = $"inpay_fake{s.Next++}",
@@ -175,6 +185,9 @@ public sealed class FakeStripeGateway : IStripeGateway
         // As Stripe: a send_invoice invoice needs a customer email.
         if (string.IsNullOrWhiteSpace(FindCustomer(s, r.CustomerId).Email))
             throw new StripeProblem("Stripe could not create the Stripe invoice. Stripe said: The customer needs a valid email when `collection_method=send_invoice`.");
+        // 2.15: as Stripe, a payment method type the account has not turned on is refused before anything is made.
+        if (r.PaymentMethodTypes?.FirstOrDefault(t => !s.EnabledMethodTypes.Contains(t)) is { } off)
+            throw new StripeProblem($"Stripe could not create the Stripe invoice. Stripe said: The payment method type \"{off}\" is invalid. Please ensure the provided type is activated in your dashboard.");
         var i = new FakeInvoice
         {
             Id = $"in_fake{s.Next++}",
@@ -183,6 +196,8 @@ public sealed class FakeStripeGateway : IStripeGateway
             Lines = r.Lines.ToList(),
             Status = "open",
             Emailed = r.SendEmail,
+            PaymentMethodTypes = r.PaymentMethodTypes?.ToList(),
+            AutoAdvance = false,
         };
         s.Invoices.Add(i);
         s.Idempotency[key] = i.Id;
@@ -190,6 +205,17 @@ public sealed class FakeStripeGateway : IStripeGateway
     });
 
     public StripeInvoiceRecord Invoice(string id) => Change(s => { Log(s, "invoice"); return ToRecord(s, FindInvoice(s, id)); });
+
+    public StripeInvoiceRecord SendInvoice(string id, string idempotencyKey) => Change(s =>
+    {
+        Log(s, "send-invoice");
+        if (s.Idempotency.TryGetValue(idempotencyKey, out var done)) return ToRecord(s, FindInvoice(s, done));
+        var i = FindInvoice(s, id);
+        if (i.Status != "open") throw new StripeProblem($"Stripe could not send the Stripe invoice. Stripe said: invoice is {i.Status}.");
+        i.Emailed = true;
+        s.Idempotency[idempotencyKey] = i.Id;
+        return ToRecord(s, i);
+    });
 
     public IReadOnlyList<StripeLine> InvoiceLines(string invoiceId) => Change(s =>
     {

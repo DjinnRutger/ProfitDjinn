@@ -22,6 +22,10 @@ public enum LineDates
     Period,
 }
 
+/// <summary>2.15. A service item as the line builder offers it: price text as the form writes it, and
+/// its default service dates (<see cref="ServiceMonth"/>).</summary>
+public sealed record LineItemChoice(string Description, string Price, string ServiceDates);
+
 public sealed class LineBuilder : StackPanel
 {
     private sealed class Row
@@ -33,6 +37,9 @@ public sealed class LineBuilder : StackPanel
         /// <summary>2.14. A metered row carries its meter (and, on a pending invoice, its month) through unchanged.</summary>
         public long? MeterId;
         public string? MeterPeriod;
+        /// <summary>2.15. What the exact-name fill wrote, so it can be taken back when the description
+        /// moves on (typing "Hosting" passes through "Host"). Null when nothing was auto-filled.</summary>
+        public (string Description, string Price, DateOnly? Start, DateOnly? End)? Auto;
         public InvoiceRowInput Input => new(Description.Text, Quantity.Text, UnitPrice.Text, From?.Date, To?.Date, Period?.IsChecked == true, MeterId, MeterPeriod);
     }
 
@@ -53,6 +60,19 @@ public sealed class LineBuilder : StackPanel
     /// </summary>
     public Func<long, string?, (string Note, bool Locked)>? Metered { get; set; }
 
+    /// <summary>
+    /// 2.15 (review round 2, requests 3 and 5). The date the month buttons and an item's default
+    /// service dates count from: the form's invoice date. Unset, or a blank date box: today.
+    /// </summary>
+    public Func<DateOnly?>? Anchor { get; set; }
+
+    /// <summary>
+    /// 2.15 (request 3). Service items offered while typing a description, and filled in when a
+    /// description is exactly an item's name. Null (the PO form, Items off): plain text boxes.
+    /// </summary>
+    public IReadOnlyList<LineItemChoice>? Items { get; set; }
+
+    private DateOnly AnchorDate => Anchor?.Invoke() ?? DateOnly.FromDateTime(DateTime.Today);
     /// <summary>True once the user has typed in, added or removed a row since the last <see cref="SetRows"/>.</summary>
     public bool IsDirty { get; private set; }
 
@@ -144,12 +164,25 @@ public sealed class LineBuilder : StackPanel
         };
         foreach (var box in new[] { desc, qty, unit })
             box.TextChanged += (_, _) => { if (_suppress) return; IsDirty = true; Refresh(); };
+        if (meterId is null) WireItems(row, extra);
 
         _rows.Add(row);
         _body.Children.Add(host);
         if (byUser) IsDirty = true;
         Refresh();
         if (focus) Dispatcher.BeginInvoke(() => desc.Focus(), System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    /// <summary>
+    /// 2.15. Adds a service item as a new row (the Quick-add list): its price, and its default service
+    /// dates counted from the invoice date. On a schedule (<see cref="LineDates.Period"/>) "current"
+    /// ticks bill-the-period; "previous" has no schedule equivalent and adds no dates.
+    /// </summary>
+    public void AddItem(LineItemChoice item)
+    {
+        var range = _dates == LineDates.Dates ? ServiceMonth.Range(item.ServiceDates, AnchorDate) : null;
+        AddRow(item.Description, "1", item.Price, serviceStart: range?.Start, serviceEnd: range?.End,
+            billPeriod: _dates == LineDates.Period && item.ServiceDates == ServiceMonth.Current);
     }
 
     /// <summary>Replaces every row (a roll-up rebuild, or the saved lines on edit). Clears the dirty flag.</summary>
@@ -175,7 +208,7 @@ public sealed class LineBuilder : StackPanel
     /// <summary>The second line of a row: "Service [from] to [to]", or the bill-the-period tick.</summary>
     private FrameworkElement DatesLine(Row row, DateOnly? start, DateOnly? end, bool period)
     {
-        var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 12, 10) };
+        var line = new WrapPanel { Margin = new Thickness(16, 0, 12, 10) };
         if (_dates == LineDates.Period)
         {
             row.Period = new CheckBox
@@ -200,8 +233,154 @@ public sealed class LineBuilder : StackPanel
         line.Children.Add(row.From);
         line.Children.Add(Ui.Muted("to", 13).Also(t => { t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(8, 0, 8, 0); }));
         line.Children.Add(row.To);
+        // 2.15 (review round 2, request 5): the whole of the invoice date's month, or the month before.
+        line.Children.Add(MonthButton("This Month", row, 0).Margin(12, 0, 0, 0));
+        line.Children.Add(MonthButton("Last Month", row, 1).Margin(8, 0, 0, 0));
         line.Children.Add(clear.Also(l => l.Margin = new Thickness(12, 0, 0, 0)));
         return line;
+    }
+
+    private Button MonthButton(string text, Row row, int monthsBack)
+    {
+        var b = Ui.Button(text, "Btn.OutlineSecondary", null, () =>
+        {
+            var (start, end) = ServiceMonth.Month(AnchorDate, monthsBack);
+            row.From!.Date = start;
+            row.To!.Date = end;
+        }, small: true, tooltip: monthsBack == 0 ? "The whole month of the invoice date" : "The whole month before the invoice date");
+        b.VerticalAlignment = VerticalAlignment.Center;
+        System.Windows.Automation.AutomationProperties.SetName(b, text);
+        return b;
+    }
+
+    // ------------------------------------------------------------------ 2.15: service items by typing
+
+    /// <summary>
+    /// Type-to-pick on a row's description: a list of matching items opens under the box while the
+    /// user types (Down / Enter / click picks, Esc closes), and a description that is exactly an
+    /// item's name fills in the price (only when blank or 0) and the item's dates (only when none).
+    /// That fill is taken back if the description then changes and the values were not touched.
+    /// </summary>
+    private void WireItems(Row row, FrameworkElement? datesLine)
+    {
+        var desc = row.Description;
+        var list = new ListBox { MaxHeight = 260, MinWidth = 320, FontSize = 13.6, Focusable = false, BorderThickness = new Thickness(0) };
+        var popup = new System.Windows.Controls.Primitives.Popup
+        {
+            PlacementTarget = desc, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, StaysOpen = false,
+            AllowsTransparency = true,
+            Child = new Border { Child = list, BorderThickness = new Thickness(1), Padding = new Thickness(4) }
+                .WithResource(Border.BackgroundProperty, "Surface").WithResource(Border.BorderBrushProperty, "Border")
+                .WithResource(Border.CornerRadiusProperty, "RadiusSmall"),
+        };
+        // No theme style covers ListBox: without these the list is white in Dark and Terminal (as RecordPicker).
+        list.SetResourceReference(Control.BackgroundProperty, "Surface");
+        list.SetResourceReference(Control.ForegroundProperty, "Text");
+        System.Windows.Automation.AutomationProperties.SetName(list, "Matching items");
+        List<LineItemChoice> shown = new();
+        bool picking = false;
+
+        void Pick(LineItemChoice c)
+        {
+            popup.IsOpen = false;
+            picking = true;
+            row.Auto = null;
+            desc.Text = c.Description;
+            // A price already on the line stays (Fable review): picking only fills what is blank.
+            bool priceBlank = row.UnitPrice.Text.Trim() is "" || (double.TryParse(row.UnitPrice.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v == 0);
+            if (priceBlank) row.UnitPrice.Text = c.Price;
+            if (row.From?.Date is null && row.To?.Date is null) FillDates(row, c, datesLine);
+            picking = false;
+            desc.CaretIndex = desc.Text.Length;
+            Touched();
+        }
+
+        list.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if ((e.OriginalSource as DependencyObject) is { } src && ItemsControl.ContainerFromElement(list, src) is ListBoxItem li
+                && list.ItemContainerGenerator.IndexFromContainer(li) is var i and >= 0 && i < shown.Count)
+            {
+                e.Handled = true;
+                Pick(shown[i]);
+            }
+        };
+        desc.PreviewKeyDown += (_, e) =>
+        {
+            if (!popup.IsOpen) return;
+            switch (e.Key)
+            {
+                case System.Windows.Input.Key.Down:
+                    list.SelectedIndex = Math.Min(shown.Count - 1, list.SelectedIndex + 1); list.ScrollIntoView(list.SelectedItem); e.Handled = true; break;
+                case System.Windows.Input.Key.Up:
+                    list.SelectedIndex = Math.Max(0, list.SelectedIndex - 1); list.ScrollIntoView(list.SelectedItem); e.Handled = true; break;
+                case System.Windows.Input.Key.Enter or System.Windows.Input.Key.Tab when list.SelectedIndex >= 0:
+                    Pick(shown[list.SelectedIndex]); e.Handled = e.Key == System.Windows.Input.Key.Enter; break;
+                case System.Windows.Input.Key.Escape:
+                    popup.IsOpen = false; e.Handled = true; break;
+            }
+        };
+        desc.LostKeyboardFocus += (_, _) => { if (!popup.IsKeyboardFocusWithin) popup.IsOpen = false; };
+
+        desc.TextChanged += (_, _) =>
+        {
+            if (_suppress || picking || Items is not { Count: > 0 } items) return;
+            string text = desc.Text.Trim();
+            // Typing on past the item's name ("Hosting - January") keeps the fill as the user's own.
+            if (row.Auto is { } kept && text.Length > kept.Description.Length && text.StartsWith(kept.Description, StringComparison.OrdinalIgnoreCase))
+                row.Auto = null;
+            // Take back an earlier exact-name fill once the description has moved on (edited or shortened).
+            if (row.Auto is { } auto && !string.Equals(text, auto.Description, StringComparison.OrdinalIgnoreCase))
+            {
+                if (row.UnitPrice.Text == auto.Price) row.UnitPrice.Text = "";
+                if (row.From is not null && row.To is not null && row.From.Date == auto.Start && row.To.Date == auto.End && auto.Start is not null)
+                { row.From.Date = null; row.To.Date = null; }
+                row.Auto = null;
+            }
+            if (row.Auto is null && items.FirstOrDefault(i => string.Equals(i.Description.Trim(), text, StringComparison.OrdinalIgnoreCase)) is { } exact)
+            {
+                bool priceBlank = row.UnitPrice.Text.Trim() is "" || (double.TryParse(row.UnitPrice.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v == 0);
+                bool datesBlank = row.From?.Date is null && row.To?.Date is null;
+                string price = priceBlank ? exact.Price : row.UnitPrice.Text;
+                if (priceBlank) row.UnitPrice.Text = exact.Price;
+                var filled = datesBlank ? FillDates(row, exact, datesLine) : null;
+                if (priceBlank || filled is not null)
+                    row.Auto = (text, priceBlank ? exact.Price : "\0", filled?.Start, filled?.End);
+            }
+            // The list: only while the user is typing in this box.
+            if (!desc.IsKeyboardFocusWithin || text.Length == 0) { popup.IsOpen = false; return; }
+            shown = items.Where(i => i.Description.Contains(text, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(i => i.Description.StartsWith(text, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(i => i.Description, StringComparer.OrdinalIgnoreCase)
+                .Take(8).ToList();
+            if (shown.Count == 0 || (shown.Count == 1 && string.Equals(shown[0].Description, text, StringComparison.OrdinalIgnoreCase)))
+            { popup.IsOpen = false; return; }
+            list.ItemsSource = shown.Select(i => $"{i.Description} \u2014 ${i.Price}").ToList();
+            // Nothing is preselected (Fable review): Tab and Enter pick only after Down / Up or a click,
+            // so tabbing out of a retyped description never swaps it for an item.
+            list.SelectedIndex = -1;
+            popup.MinWidth = desc.ActualWidth;
+            popup.IsOpen = true;
+        };
+    }
+
+    /// <summary>Sets an item's default dates on a row that has none; returns them, or null if nothing was set.</summary>
+    private (DateOnly Start, DateOnly End)? FillDates(Row row, LineItemChoice item, FrameworkElement? datesLine)
+    {
+        if (_dates == LineDates.Period)
+        {
+            if (row.Period is { IsChecked: false } && item.ServiceDates == ServiceMonth.Current)
+            {
+                row.Period.IsChecked = true;
+                if (datesLine is not null) datesLine.Visibility = Visibility.Visible;
+            }
+            return null;
+        }
+        if (row.From is null || row.To is null || row.From.Date is not null || row.To.Date is not null) return null;
+        if (ServiceMonth.Range(item.ServiceDates, AnchorDate) is not { } r) return null;
+        row.From.Date = r.Start;
+        row.To.Date = r.End;
+        if (datesLine is not null) datesLine.Visibility = Visibility.Visible;
+        return r;
     }
 
     private void Touched()

@@ -34,6 +34,7 @@ public sealed class Store
     public MeterService Meters { get; }
     public UpdateService Updates { get; }
     public StripeService Stripe { get; }
+    public PaymentTypeService PaymentTypes { get; }
 
     /// <param name="today">The clock. Tests pass a fixed date; the app passes the local date.</param>
     /// <param name="appVersion">The running version. Tests pass one to simulate an upgrade.</param>
@@ -54,6 +55,7 @@ public sealed class Store
         Settings = new SettingsService(Database, paths);
         Settings.Set(SettingKeys.DatabaseAppVersion, appVersion);
         Customers = new CustomerService(Database);
+        PaymentTypes = new PaymentTypeService(Database);
         Invoices = new InvoiceService(Database, Settings, today);
         Items = new ItemService(Database, Settings);
         WorkOrders = new WorkOrderService(Database, Settings, today);

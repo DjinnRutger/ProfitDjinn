@@ -64,6 +64,10 @@ public sealed class StripeGateway : IStripeGateway
             PendingInvoiceItemsBehavior = "exclude",
             Description = $"Invoice {r.LocalNumber}",
             Metadata = meta,
+            // 2.15: ACH only or Card only; null leaves the account's own payment methods.
+            PaymentSettings = r.PaymentMethodTypes is { Count: > 0 } types
+                ? new SN.InvoicePaymentSettingsOptions { PaymentMethodTypes = types.ToList() }
+                : null,
         }, Key(r, "create"));
 
         int n = 0;
@@ -106,9 +110,15 @@ public sealed class StripeGateway : IStripeGateway
 
     public StripeInvoiceRecord Invoice(string id) => Call("read the Stripe invoice", () => ToRecord(_client.V1.Invoices.Get(id)));
 
+    public StripeInvoiceRecord SendInvoice(string id, string idempotencyKey) => Call("send the Stripe invoice", () =>
+        ToRecord(_client.V1.Invoices.SendInvoice(id, null, new SN.RequestOptions { IdempotencyKey = idempotencyKey })));
+
+    // Stripe lists an invoice's lines newest first (seen in test mode, 2026-12-18, on a sent invoice and
+    // on a Dashboard revision); ProfitDjinn reads them in the order they were added, as on the invoice.
     public IReadOnlyList<StripeLine> InvoiceLines(string invoiceId) => Call("read the Stripe invoice's lines", () =>
         _client.V1.Invoices.LineItems.ListAutoPaging(invoiceId, new SN.InvoiceLineItemListOptions { Limit = 100 })
             .Select(ToLine)
+            .Reverse()
             .ToList());
 
     public StripeInvoiceRecord Void(string id) => Call("void the Stripe invoice", () => ToRecord(_client.V1.Invoices.VoidInvoice(id)));

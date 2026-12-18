@@ -17,6 +17,34 @@ namespace ProfitDjinn.App.Pages;
 /// </summary>
 public static class QuickAdd
 {
+    /// <summary>2.15. The active service items, or none while Service items is off (2.7).</summary>
+    public static IReadOnlyList<ProfitDjinn.Core.Model.ServiceItem> ActiveItems(ProfitDjinn.Core.Store store) =>
+        store.Items.Enabled ? store.Items.Active() : Array.Empty<ProfitDjinn.Core.Model.ServiceItem>();
+
+    public static LineItemChoice Choice(ProfitDjinn.Core.Model.ServiceItem i) =>
+        new(i.Description, ProfitDjinn.Core.Rules.PyMath.JsToFixedText(i.Price, 2), i.ServiceDates);
+
+    /// <summary>
+    /// 2.15 (review round 2, request 3). Lets a line builder offer the items while a description is
+    /// typed, and returns the "Quick-add service…" list (null when there are no items), which adds
+    /// through <see cref="LineBuilder.AddItem"/> so an item's default service dates come along.
+    /// </summary>
+    public static Dropdown? OfferItems(LineBuilder lines, ProfitDjinn.Core.Store store)
+    {
+        var items = ActiveItems(store);
+        if (items.Count == 0) return null;
+        lines.Items = items.Select(Choice).ToList();
+        var picker = new Dropdown { Width = 240, ItemsSource = items.Select(i => $"{i.Description} \u2014 {Ui.Money(i.Price)}").ToList(), MinHeight = 31, FontSize = 13.6 };
+        Input.SetPlaceholder(picker, "Quick-add service\u2026");
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (picker.SelectedIndex < 0) return;
+            lines.AddItem(Choice(items[picker.SelectedIndex]));
+            picker.SelectedIndex = -1;
+        };
+        return picker;
+    }
+
     /// <summary>
     /// The customer picker for the invoice forms: active customers, plus the record's own customer
     /// if it has since been made inactive (marked). Add Customer opens the quick-add dialog and

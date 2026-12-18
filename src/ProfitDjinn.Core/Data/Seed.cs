@@ -218,6 +218,20 @@ internal static class Seed
                 new { name = StarterCategories[i], i, now }, tx);
     }
 
+    /// <summary>2.15. The starter payment types, in the order the review asked for. The codes are 1.x's
+    /// stored values, so every existing payment keeps its type; "Card" is the label of credit_card.</summary>
+    internal static readonly (string Code, string Label)[] StarterPaymentTypes =
+    {
+        ("cash", "Cash"), ("check", "Check"), ("venmo", "Venmo"), ("ach", "ACH"), ("credit_card", "Card"), ("other", "Other"),
+    };
+
+    internal static void PaymentTypes(SqliteConnection db, SqliteTransaction tx)
+    {
+        for (int i = 0; i < StarterPaymentTypes.Length; i++)
+            db.Execute("INSERT INTO payment_types (code, label, position, is_active) VALUES (@code, @label, @i, 1)",
+                new { code = StarterPaymentTypes[i].Code, label = StarterPaymentTypes[i].Label, i }, tx);
+    }
+
     private static void Insert(SqliteConnection db, SqliteTransaction tx, SettingDef s) =>
         db.Execute("""
             INSERT INTO settings ("key", value, type, description, category, options)

@@ -17,6 +17,8 @@ public sealed class CustomerFormPage : AppPage
     private readonly Dictionary<string, Field> _fields = new();
     private readonly TextBox _nameBox, _attn, _phone, _email, _address, _city, _state, _zip, _notes;
     private readonly CheckBox _active;
+    /// <summary>2.15 (review round 2, request 1): the customer's preferred payment type.</summary>
+    private readonly ComboBox _method;
 
     /// <summary>2.12: New Customer only, while Stripe is on: also add the customer to Stripe after saving.</summary>
     private readonly CheckBox? _addToStripe;
@@ -50,6 +52,7 @@ public sealed class CustomerFormPage : AppPage
         _zip = Ui.TextBox(c.ZipCode);
         _notes = Ui.TextArea(c.Notes, 80);
         _active = new CheckBox { Content = "Active", IsChecked = c.IsActive };
+        _method = ExpenseUi.MethodPicker(Store, id is { } pid ? Store.PaymentTypes.CustomerPreferred(pid) : null);
         if (id is null && Store.Stripe.Enabled)
             _addToStripe = new CheckBox { Content = "Add Customer to Stripe", IsChecked = true,
                 ToolTip = "After saving, the customer is created in Stripe too. If Stripe already has someone similar, you choose whether to link to them instead." };
@@ -57,7 +60,8 @@ public sealed class CustomerFormPage : AppPage
         var grid = new StackPanel();
         grid.Children.Add(F("name", "Company / Name", _nameBox, required: true));
         grid.Children.Add(Ui.Columns(16, (Ui.Star(), F("attn", "Attn / Contact", _attn)), (Ui.Star(), F("phone", "Phone", _phone))));
-        grid.Children.Add(F("email", "Email", _email));
+        grid.Children.Add(Ui.Columns(16, (Ui.Star(2), F("email", "Email", _email)),
+            (Ui.Star(), F("payment_method", "Preferred Payment Method", _method).Also(f => f.Hint = "Invoices and Record Payment start on this."))));
         grid.Children.Add(F("address", "Address", _address));
         grid.Children.Add(Ui.Columns(16, (Ui.Star(2), F("city", "City", _city)), (Ui.Star(), F("state", "State", _state)), (Ui.Star(), F("zip_code", "ZIP", _zip))));
         grid.Children.Add(F("notes", "Notes", _notes));
@@ -93,7 +97,7 @@ public sealed class CustomerFormPage : AppPage
     {
         foreach (var f in _fields.Values) { f.Error = null; if (f.Content is TextBox t) Input.SetInvalid(t, false); }
         var draft = new CustomerDraft(_nameBox.Text, _attn.Text, _address.Text, _city.Text, _state.Text, _zip.Text,
-            _phone.Text, _email.Text, _notes.Text, _active.IsChecked == true);
+            _phone.Text, _email.Text, _notes.Text, _active.IsChecked == true, ExpenseUi.SelectedMethod(_method));
         Try(() =>
         {
             if (_id is { } id)

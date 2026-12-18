@@ -244,7 +244,7 @@ public sealed class RecurringService
         else if (day is < 1 or > 31) checks.Add("day_of_month", "Enter a day from 1 to 31.");
         if (d.EndDate is { } end && d.StartDate is { } start && end < start) checks.Add("end_date", "The end date cannot be before the start date.");
         if (!RecurringMode.IsValid(d.Mode)) checks.Add("mode", "Choose auto-paid or bill.");
-        else if (d.Mode == RecurringMode.Paid && !PaymentMethods.All.Any(m => m.Value == d.Method)) checks.Add("method", "Choose how it is paid.");
+        else if (d.Mode == RecurringMode.Paid && !_db.Run(db => PaymentTypeService.IsKnown(db, null, d.Method))) checks.Add("method", "Choose how it is paid.");
         checks.ThrowIfAny();
         return d with
         {

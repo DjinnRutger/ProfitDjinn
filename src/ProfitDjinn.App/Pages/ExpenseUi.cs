@@ -110,12 +110,26 @@ public static class ExpenseUi
     internal static PaymentSource SourceOf(ComboBox? box, string method) =>
         box?.SelectedItem is SourceChoice c && method != PaymentMethods.AccountCredit ? new(c.PaidFrom, c.AccountId) : new(PaidFrom.Business, null);
 
-    /// <summary>Payment method choices, as the payment dialog lists them.</summary>
-    public static ComboBox MethodPicker(string? current)
+    /// <summary>
+    /// Payment method choices, as the payment dialog lists them. 2.15: the shown types from Settings >
+    /// Payment Types, plus <paramref name="current"/> marked "(hidden)" if it has since been hidden, so
+    /// saving a record does not silently change its type. Also used for a customer's preferred type
+    /// and an invoice's payment method.
+    /// </summary>
+    public static ComboBox MethodPicker(Store store, string? current)
     {
-        var choices = PaymentMethods.All.Select(m => new MethodItem(m.Value, m.Label)).ToList();
+        var all = store.PaymentTypes.List();
+        var choices = all.Where(t => t.IsActive || t.Code == current)
+            .Select(t => new MethodItem(t.Code, t.IsActive ? t.Label : $"{t.Label} (hidden)")).ToList();
         int at = choices.FindIndex(m => m.Value == current);
         return new Dropdown { ItemsSource = choices, SelectedIndex = at >= 0 ? at : 0 };
+    }
+
+    /// <summary>2.15. Selects a type by code (when the list has it).</summary>
+    public static void SelectMethod(ComboBox box, string? code)
+    {
+        if (box.ItemsSource is IList<MethodItem> items && items.ToList().FindIndex(m => m.Value == code) is var i and >= 0)
+            box.SelectedIndex = i;
     }
 
     public sealed record MethodItem(string Value, string Label)

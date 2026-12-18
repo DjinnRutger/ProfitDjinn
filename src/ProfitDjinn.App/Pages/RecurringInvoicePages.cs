@@ -220,21 +220,8 @@ public sealed class RecurringInvoiceFormPage : AppPage
             _lines.SetRows(existing.Lines.Select(l => new InvoiceRowInput(l.Description, InvoiceDetailPage.QtyText(l.Quantity),
                 l.Meter is { } m ? MeterUi.PriceText(m.DefaultUnitPrice) : PyMath.JsToFixedText(l.UnitPrice, 2), BillPeriod: l.BillPeriod, MeterId: l.MeterId)));
         var headerTools = Ui.Row(8);
-        // 2.7: no quick-add while Service items is off.
-        var items = Store.Items.Enabled ? Store.Items.Active() : Array.Empty<ProfitDjinn.Core.Model.ServiceItem>();
-        if (items.Count > 0)
-        {
-            var picker = new Dropdown { Width = 240, ItemsSource = items.Select(i => $"{i.Description} — {Ui.Money(i.Price)}").ToList(), MinHeight = 31, FontSize = 13.6 };
-            Input.SetPlaceholder(picker, "Quick-add service…");
-            picker.SelectionChanged += (_, _) =>
-            {
-                if (picker.SelectedIndex < 0) return;
-                var item = items[picker.SelectedIndex];
-                _lines.AddRow(item.Description, "1", PyMath.JsToFixedText(item.Price, 2));
-                picker.SelectedIndex = -1;
-            };
-            headerTools.Children.Add(picker);
-        }
+        // 2.7: no quick-add while Service items is off. 2.15: items are also offered while typing.
+        if (QuickAdd.OfferItems(_lines, Store) is { } picker) headerTools.Children.Add(picker);
         if (Store.Meters.Enabled || existing?.Lines.Any(l => l.IsMetered) == true)
             headerTools.Children.Add(Ui.Button("Add Metered Line", "Btn.OutlinePrimary", "activity", AddMetered, small: true).Margin(8, 0, 0, 0));
         headerTools.Children.Add(Ui.Button("Add Line", "Btn.OutlinePrimary", "plus-lg", () => _lines.AddRow("", "1", "", focus: true), small: true).Margin(8, 0, 0, 0));

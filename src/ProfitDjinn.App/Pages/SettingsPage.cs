@@ -73,6 +73,7 @@ public sealed class SettingsPage : AppPage
             new("business", "Business", "building", "Your business details, printed at the top of every invoice and purchase order.", Business),
             new("features", "Features", "toggles", "Turn parts of ProfitDjinn on or off. Turning one off hides it; nothing is deleted.", Features),
             new("invoices", "Invoices", "receipt", "Invoice numbers and the payment terms printed on each invoice.", Invoices),
+            new("paymenttypes", "Payment Types", "cash-stack", "The ways customers pay you and you pay bills. Changes here are saved at once.", PaymentTypesSection),
             new("purchaseorders", "Purchase Orders", "cart3", "Purchase order numbers.", PurchaseOrders),
             new("workorders", "Work Orders", "clipboard-check", "Work order numbers and your default labor rate.", WorkOrders),
             new("expenses", "Expenses", "wallet2", "Bills, recurring costs, receipts and the Profit & Loss report.", Expenses),
@@ -375,6 +376,78 @@ public sealed class SettingsPage : AppPage
         SwitchRow(SettingKeys.BankingEnabled, "Bank accounts",
             "Adds Banking to the sidebar: your bank, card and payment-processor accounts, transfers, payouts and reconciling to your statements. Payments can then say which account the money went to. Never changes invoices or the Profit & Loss.",
             Switch(SettingKeys.BankingEnabled, Store.Banking.Enabled)));
+    }
+
+    // ------------------------------------------------------------------ 2.15 payment types
+
+    private readonly ContentControl _typesList = new();
+
+    /// <summary>
+    /// 2.15 (review round 2, request 1). The editable list of payment types. Each change is saved at
+    /// once and rebuilds only this list: it never reloads the page, so unsaved changes in other
+    /// sections are kept. Not part of the Save / Discard bar.
+    /// </summary>
+    private FrameworkElement PaymentTypesSection()
+    {
+        var box = Ui.TextBox(null, "e.g. Zelle").Also(t => { t.Style = Ui.Style("Input.Small"); t.Width = 260; t.MaxLength = 50; });
+        System.Windows.Automation.AutomationProperties.SetName(box, "New payment type");
+        void Add()
+        {
+            if (Try(() => Shell.ShowNotice(Store.PaymentTypes.Create(box.Text).Notice))) { box.Text = ""; RefreshTypes(); }
+        }
+        box.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) Add(); };
+        RefreshTypes();
+        return Ui.Stack(0,
+            Group("Types"),
+            _typesList,
+            // Ui.Stack overwrites a child's top margin, so the spacing is the wrapper's padding.
+            new Border { Padding = new Thickness(0, 16, 0, 12), Child = Ui.Row(8, box, Ui.Button("Add Type", "Btn.OutlinePrimary", "plus-lg", Add, small: true)) },
+            Ui.Muted("Check asks for a check number. ACH and Card also limit what a Stripe invoice accepts: ACH only a bank account, Card only a card. " +
+                "Renaming a type changes its name on every payment made with it. A built-in type, or one in use, can be hidden but not deleted.", 12.8)
+                .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 16));
+    }
+
+    private void RefreshTypes()
+    {
+        var types = Store.PaymentTypes.List();
+        var rows = new StackPanel();
+        for (int i = 0; i < types.Count; i++)
+        {
+            var t = types[i];
+            var name = Ui.Text(t.Label, "Body", 14.4).Also(x => { x.VerticalAlignment = VerticalAlignment.Center; if (!t.IsActive) x.Opacity = 0.6; });
+            var left = Ui.Row(8, name);
+            if (!t.IsActive) left.Children.Add(Ui.Badge("Hidden", "secondary"));
+            var buttons = Ui.Row(4,
+                Ui.IconButton("pencil", "Btn.OutlinePrimary", $"Rename {t.Label}", () => RenameType(t)),
+                Ui.IconButton("arrow-up", "Btn.OutlineSecondary", $"Move {t.Label} up", () => { if (Try(() => Store.PaymentTypes.Move(t.Id, -1))) RefreshTypes(); }).Also(b => b.IsEnabled = i > 0),
+                Ui.IconButton("arrow-down", "Btn.OutlineSecondary", $"Move {t.Label} down", () => { if (Try(() => Store.PaymentTypes.Move(t.Id, 1))) RefreshTypes(); }).Also(b => b.IsEnabled = i < types.Count - 1),
+                Ui.IconButton(t.IsActive ? "eye-slash" : "eye", "Btn.OutlineSecondary", $"{(t.IsActive ? "Hide" : "Show")} {t.Label}",
+                    () => { if (Try(() => Shell.ShowNotice(Store.PaymentTypes.ToggleActive(t.Id)))) RefreshTypes(); }),
+                Ui.IconButton("trash", "Btn.OutlineDanger", $"Delete {t.Label}", () => DeleteType(t)).Also(b => b.IsEnabled = !t.IsStarter));
+            DockPanel.SetDock(buttons, Dock.Right);
+            var row = new DockPanel { Children = { buttons, left } };
+            rows.Children.Add(new Border { Child = row, Padding = new Thickness(0, 8, 0, 8), BorderThickness = new Thickness(0, 0, 0, 1) }
+                .WithResource(Border.BorderBrushProperty, "Border"));
+        }
+        _typesList.Content = rows;
+    }
+
+    private async void RenameType(ProfitDjinn.Core.Services.PaymentType t)
+    {
+        var box = Ui.TextBox(t.Label).Also(b => b.MaxLength = 50);
+        var field = Ui.Field("Name", box, required: true);
+        bool done = await Shell.OpenDialog($"Rename {t.Label}", "pencil", field, "Rename", () =>
+        {
+            try { Shell.ShowNotice(Store.PaymentTypes.Rename(t.Id, box.Text)); return true; }
+            catch (UserFacingException ex) { field.Error = ex.Message; return false; }
+        });
+        if (done) RefreshTypes();
+    }
+
+    private async void DeleteType(ProfitDjinn.Core.Services.PaymentType t)
+    {
+        if (!await Shell.Confirm($"Delete the payment type '{t.Label}'?", "Delete", danger: true)) return;
+        if (Try(() => Shell.ShowNotice(Store.PaymentTypes.Delete(t.Id)))) RefreshTypes();
     }
 
     private FrameworkElement Invoices() => Ui.Stack(0,

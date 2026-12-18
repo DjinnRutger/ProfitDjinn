@@ -62,7 +62,7 @@ public sealed class InvoicesPage : AppPage
         var tabs = Ui.Row(8);
         tabs.Children.Add(Tab("All", null, "Btn.OutlineSecondary", InvoiceFilter.All, null));
         tabs.Children.Add(Tab("Unpaid / Partial", "exclamation-circle", "Btn.OutlineWarning", InvoiceFilter.Unpaid,
-            unpaidCount > 0 ? Ui.Badge(unpaidCount.ToString(), "warningdark").Margin(6, 0, 0, 0) : null));
+            unpaidCount > 0 ? Ui.Badge(unpaidCount.ToString(), "warningdark") : null));
         tabs.Children.Add(Tab("Paid", "check-circle", "Btn.OutlineSuccess", InvoiceFilter.Paid, null));
 
         var box = Ui.TextBox(search, "Search invoice # or customer…", 260).Also(t => { t.Style = Ui.Style("Input.Small"); Input.SetPrefixGlyph(t, "search"); });
@@ -217,27 +217,8 @@ public sealed class InvoicesPage : AppPage
         Try(() => Shell.Reload(Store.RecurringInvoices.Skip(u.Schedule.Id, u.Date)));
     }
 
-    private Button Tab(string text, string? glyph, string style, InvoiceFilter filter, UIElement? badge)
-    {
-        var content = Ui.Row(0, Ui.Text(text, "Body", 12.8).Also(t => t.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding("Foreground") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1) })));
-        if (badge is not null) content.Children.Add(badge);
-        var b = new Button { Content = content, Style = Ui.Style(style) };
-        Btn.SetSmall(b, true);
-        if (glyph is not null) Btn.SetIcon(b, glyph);
-        if (filter == _filter)
-        {
-            // Bootstrap .active: the outline button shown filled.
-            b.SetResourceReference(Button.BackgroundProperty, style switch
-            {
-                "Btn.OutlineWarning" => "Warning",
-                "Btn.OutlineSuccess" => "Success",
-                _ => "Secondary",
-            });
-            b.Foreground = style == "Btn.OutlineWarning" ? System.Windows.Media.Brushes.Black : System.Windows.Media.Brushes.White;
-        }
-        b.Click += (_, _) => Run(filter, _search);
-        return b;
-    }
+    private Button Tab(string text, string? glyph, string style, InvoiceFilter filter, UIElement? badge) =>
+        Ui.FilterTab(text, glyph, style, filter == _filter, badge, () => Run(filter, _search));
 
     private void Run(InvoiceFilter filter, string search) => Shell.Navigate(Routes.Invoices(Shell, filter, search.Trim()));
 }

@@ -115,6 +115,7 @@ public sealed class BillingService
 
             // Rows with no description are dropped; amounts are rounded to cents (1.x bill_submit).
             InvoiceService.InsertLines(db, tx, invoiceId, rows.Select(InvoiceRows.ToDraft), skipBlank: true, roundAmounts: true);
+            InvoiceService.StampMethod(db, tx, invoiceId, PaymentTypeService.CustomerPreferred(db, tx, wo.CustomerId));
 
             DateOnly billedOn = _today();
             foreach (var line in valid)

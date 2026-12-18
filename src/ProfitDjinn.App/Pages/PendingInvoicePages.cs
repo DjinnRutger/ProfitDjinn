@@ -76,7 +76,7 @@ public static class PendingUi
         if (link is null) return;
         string to = link.Data.Email.Length > 0
             ? $"Stripe emails it with a payment link to {link.Data.Email}."
-            : "Stripe has no email for this customer and needs one to send. It is approved either way; add the email in Stripe, then use Send with Stripe on the invoice.";
+            : "Stripe has no email for this customer and needs one to send. It is approved either way; add the email in Stripe, then use Create & Send with Stripe on the invoice.";
         if (!await shell.Confirm(
                 $"Approve the {Ui.Date(p.InvoiceDate)} invoice for {Who(p)} ({Ui.Money(p.Total)}) and send it with Stripe? It is created with the next invoice number. {to}",
                 "Approve & Send", title: "Approve and send this invoice?"))
@@ -420,7 +420,10 @@ public sealed class PendingInvoiceFormPage : AppPage
         _lines.SetRows(p.Lines.Select(l => new InvoiceRowInput(l.Description, InvoiceDetailPage.QtyText(l.Quantity),
             l.IsMetered ? MeterUi.PriceText(l.UnitPrice) : PyMath.JsToFixedText(l.UnitPrice, 2), l.ServiceStart, l.ServiceEnd,
             MeterId: l.MeterId, MeterPeriod: l.MeterPeriod)));
-        var headerTools = Ui.Row(8, Ui.Button("Add Line", "Btn.OutlinePrimary", "plus-lg", () => _lines.AddRow("", "1", "", focus: true), small: true));
+        _lines.Anchor = () => _date.Date;
+        var headerTools = Ui.Row(8);
+        if (QuickAdd.OfferItems(_lines, Store) is { } picker) headerTools.Children.Add(picker);
+        headerTools.Children.Add(Ui.Button("Add Line", "Btn.OutlinePrimary", "plus-lg", () => _lines.AddRow("", "1", "", focus: true), small: true));
 
         var terms = Ui.Stack(0,
             Ui.Field("Notes", _notes),

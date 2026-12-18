@@ -74,7 +74,7 @@ public sealed class PurchaseOrdersPage : AppPage
         page.Children.Add(Ui.PageHeader("Purchase Orders", lead, null,
             Ui.Button("New Purchase Order", "Btn.Primary", "plus-lg", () => Shell.Navigate(Routes.NewPurchaseOrder(Shell)))));
 
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        var tabs = Ui.Row(8);
         tabs.Children.Add(Tab("All", null));
         tabs.Children.Add(Tab("Open", PurchaseOrderStatus.Open));
         tabs.Children.Add(Tab("Received", PurchaseOrderStatus.Received));
@@ -110,12 +110,8 @@ public sealed class PurchaseOrdersPage : AppPage
         Content = page;
     }
 
-    private Button Tab(string text, string? status)
-    {
-        var b = Ui.Button(text, status == _status ? "Btn.Secondary" : "Btn.OutlineSecondary", null, () => Run(status, _search), small: true);
-        b.Margin = new Thickness(0, 0, 4, 0);
-        return b;
-    }
+    private Button Tab(string text, string? status) =>
+        Ui.FilterTab(text, null, "Btn.OutlineSecondary", status == _status, null, () => Run(status, _search));
 
     private void Run(string? status, string search) => Shell.Navigate(Routes.PurchaseOrders(Shell, status, search.Trim()));
 }

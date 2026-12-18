@@ -239,7 +239,7 @@ public class StripeSyncTests
         {
             new("Lawn care", 15000, 1m, 15000m),
             new("Payments received", 2500, 1m, 2500m),   // positive: someone's real line with that name
-            new("Rounding", 300, 1m, 300m),              // not last: someone's real line
+            new("Rounding", 300, 1m, 300m),              // a dollar or more: someone's real line
             new("Payments received", -5000, 1m, -5000m),
             new("Account credit applied", -1000, 1m, -1000m),
             new("Rounding", 1, 1m, 1m),                  // last two: ours (Map's and the gateway's)
@@ -250,6 +250,22 @@ public class StripeSyncTests
         Assert.Equal(new[] { "Lawn care", "Payments received", "Rounding" }, lines.Select(l => l.Description));
         Assert.Equal(25.0, lines[1].Amount);
         Assert.Equal(3.0, lines[2].Amount);
+    }
+
+    [Fact]
+    public void Our_rounding_item_is_dropped_when_a_dashboard_item_comes_after_it()
+    {
+        // 2.15, seen live: an item added in the Stripe Dashboard comes after the Rounding item sent last.
+        var inv = new ProfitDjinn.Core.Model.Invoice { InvoiceNumber = "INV1", Lines = { new() { Description = "Lawn care", Quantity = 1, Amount = 150 } } };
+        var items = new List<StripeLine>
+        {
+            new("Lawn care", 15000, 1m, 15000m),
+            new("Rounding", -1, 1m, -1m),
+            new("Added in Stripe", 2500, 1m, 2500m),
+        };
+        var lines = StripeLines.FromStripe(inv, items, out bool unchanged);
+        Assert.False(unchanged);
+        Assert.Equal(new[] { "Lawn care", "Added in Stripe" }, lines.Select(l => l.Description));
     }
     // ------------------------------------------------------------------ 2.12: changed here, then pushed
 

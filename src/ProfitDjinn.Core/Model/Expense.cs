@@ -72,7 +72,10 @@ public sealed class ExpensePayment
     /// <summary>2.6. When an owner-paid amount was paid back to the owner.</summary>
     public DateOnly? ReimbursedOn { get; set; }
 
-    public string MethodLabel => PaidFrom == Model.PaidFrom.NoCash ? "No cash" : PaymentMethods.Label(Method);
+    /// <summary>2.15. The type's label from Settings > Payment Types, set where payments are loaded.</summary>
+    public string? TypeLabel { get; set; }
+
+    public string MethodLabel => PaidFrom == Model.PaidFrom.NoCash ? "No cash" : TypeLabel ?? PaymentMethods.Label(Method);
 
     public bool OwedToOwner => PaidFrom == Model.PaidFrom.Owner && ReimbursedOn is null;
 }
