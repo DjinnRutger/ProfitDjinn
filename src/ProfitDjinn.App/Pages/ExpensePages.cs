@@ -60,15 +60,15 @@ public sealed class ExpensesPage : AppPage
         }
         page.Children.Add(tiles);
 
-        // ---- tabs, search, category
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        // ---- tabs, search, category (8px apart, as on Invoices; they touched before 2.15)
+        var tabs = Ui.Row(8);
         tabs.Children.Add(Tab("All", null, "Btn.OutlineSecondary", ExpenseFilter.All, null));
         tabs.Children.Add(Tab("Unpaid / Partial", "exclamation-circle", "Btn.OutlineWarning", ExpenseFilter.Unpaid,
-            sum.UnpaidCount > 0 ? Ui.Badge(sum.UnpaidCount.ToString(), "warningdark").Margin(6, 0, 0, 0) : null));
+            sum.UnpaidCount > 0 ? Ui.Badge(sum.UnpaidCount.ToString(), "warningdark") : null));
         tabs.Children.Add(Tab("Paid", "check-circle", "Btn.OutlineSuccess", ExpenseFilter.Paid, null));
         if (sum.OwedToOwnerCount > 0 || _filter == ExpenseFilter.OwnerPaid)
             tabs.Children.Add(Tab("Owner-paid", "person-check", "Btn.OutlineInfo", ExpenseFilter.OwnerPaid,
-                sum.OwedToOwnerCount > 0 ? Ui.Badge(sum.OwedToOwnerCount.ToString(), "info").Margin(6, 0, 0, 0) : null));
+                sum.OwedToOwnerCount > 0 ? Ui.Badge(sum.OwedToOwnerCount.ToString(), "info") : null));
 
         var box = Ui.TextBox(search, "Search vendor, description, ref…", 300).Also(t => { t.Style = Ui.Style("Input.Small"); Input.SetPrefixGlyph(t, "search"); });
         var cat = ExpenseUi.CategoryPicker(Store, categoryId, allowNone: true).Also(c => { c.MinWidth = 180; ((List<Choice>)c.ItemsSource)[0] = new Choice(null, "All categories"); c.Items.Refresh(); c.SelectedIndex = Math.Max(0, c.SelectedIndex); });
@@ -111,27 +111,8 @@ public sealed class ExpensesPage : AppPage
         return t;
     }
 
-    private Button Tab(string text, string? glyph, string style, ExpenseFilter filter, UIElement? badge)
-    {
-        var content = Ui.Row(0, Ui.Text(text, "Body", 12.8).Also(t => t.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding("Foreground") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1) })));
-        if (badge is not null) content.Children.Add(badge);
-        var b = new Button { Content = content, Style = Ui.Style(style) };
-        Btn.SetSmall(b, true);
-        if (glyph is not null) Btn.SetIcon(b, glyph);
-        if (filter == _filter)
-        {
-            b.SetResourceReference(Button.BackgroundProperty, style switch
-            {
-                "Btn.OutlineWarning" => "Warning",
-                "Btn.OutlineSuccess" => "Success",
-                "Btn.OutlineInfo" => "Info",
-                _ => "Secondary",
-            });
-            b.Foreground = style == "Btn.OutlineWarning" ? System.Windows.Media.Brushes.Black : System.Windows.Media.Brushes.White;
-        }
-        b.Click += (_, _) => Run(filter, _search, _category);
-        return b;
-    }
+    private Button Tab(string text, string? glyph, string style, ExpenseFilter filter, UIElement? badge) =>
+        Ui.FilterTab(text, glyph, style, filter == _filter, badge, () => Run(filter, _search, _category));
 
     private void Run(ExpenseFilter filter, string search, long? category) => Shell.Navigate(Routes.Expenses(Shell, filter, search.Trim(), category));
 }
@@ -182,7 +163,7 @@ public sealed class ExpenseFormPage : AppPage
         Input.SetPrefix(_amount, "$");
         _notes = Ui.TextArea(e.Notes, 70);
         _paid = ExpenseUi.Switch("Already paid", false);
-        _method = ExpenseUi.MethodPicker(null);
+        _method = ExpenseUi.MethodPicker(Store, null);
         _paidOn = Ui.DateBox(today);
         _check = Ui.TextBox(null, "e.g. 1042").Also(t => t.MaxLength = 50);
         _paidFrom = ExpenseUi.PaidFromPicker(Store);

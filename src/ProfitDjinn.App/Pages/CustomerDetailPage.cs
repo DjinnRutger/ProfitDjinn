@@ -58,6 +58,8 @@ public sealed class CustomerDetailPage : AppPage
         }
         if (!string.IsNullOrEmpty(c.Phone)) Pair("Phone", Ui.Text(c.Phone, "Body", 14.4));
         if (!string.IsNullOrEmpty(c.Email)) Pair("Email", Ui.Link(c.Email, () => CustomersPage.MailTo(c.Email!), bold: false).Also(l => { l.FontSize = 14.4; l.TextWrapping = TextWrapping.Wrap; }));
+        // 2.15: the preferred payment type, once one is set.
+        if (Store.PaymentTypes.CustomerPreferred(c.Id) is { } preferred) Pair("Pays By", Ui.Text(Store.PaymentTypes.Label(preferred), "Body", 14.4));
         Pair("Status", c.IsActive ? Ui.Badge("Active", "success75") : Ui.Badge("Inactive", "secondary"));
         left.Children.Add(Ui.Card(info, "Contact Info", "person-vcard").Margin(0, 0, 0, 24));
         if (StripeUi.CustomerCard(Shell, c) is { } stripe) left.Children.Add(stripe.Margin(0, 0, 0, 24));

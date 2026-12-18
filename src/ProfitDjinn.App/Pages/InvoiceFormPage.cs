@@ -19,6 +19,10 @@ public sealed class InvoiceFormPage : AppPage
     private readonly TextBox _invoiceNumber, _notes, _term1, _term2;
     private readonly DateBox _date;
     private readonly CheckBox _paid;
+    /// <summary>2.15 (review round 2, request 4): the invoice's payment method. It follows the customer
+    /// picker (their preferred type) until changed here.</summary>
+    private readonly ComboBox _method;
+    private bool _methodTouched, _followingCustomer;
     private readonly LineBuilder _lines;
     private readonly TextBlock _summaryTotal = new() { FontWeight = FontWeights.Bold, FontSize = 24 };
     private readonly Field _customerField, _numberField, _dateField;
@@ -52,6 +56,18 @@ public sealed class InvoiceFormPage : AppPage
 
         _invoiceNumber = Ui.TextBox(existing is not null ? existing.InvoiceNumber : draft!.InvoiceNumber).Also(t => { t.CharacterCasing = CharacterCasing.Upper; t.SetResourceReference(TextBox.FontFamilyProperty, "MonoFont"); });
         _date = Ui.DateBox(existing is not null ? existing.Date : draft!.Date);
+        string? method = existing is not null
+            ? Store.PaymentTypes.InvoiceMethod(existing.Id) ?? Store.PaymentTypes.DefaultFor(null, existing.CustomerId)
+            : Store.PaymentTypes.DefaultFor(null, selected);
+        _method = ExpenseUi.MethodPicker(Store, method);
+        _method.SelectionChanged += (_, _) => { if (!_followingCustomer) _methodTouched = true; };
+        _customer.SelectionChanged += () =>
+        {
+            if (_methodTouched || _customer.SelectedId is not { } cid) return;
+            _followingCustomer = true;
+            ExpenseUi.SelectMethod(_method, Store.PaymentTypes.DefaultFor(null, cid));
+            _followingCustomer = false;
+        };
         _paid = new CheckBox { Content = Ui.Bold("Mark as Paid", 14), IsChecked = existing?.Paid ?? false, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 24) };
         _notes = Ui.TextArea((existing is not null ? existing.Notes ?? "" : draft!.Notes), 56);
         _term1 = Ui.TextBox((existing is not null ? existing.Term1 ?? "" : draft!.Term1)).Also(t => t.Style = Ui.Style("Input.Small"));
@@ -62,30 +78,19 @@ public sealed class InvoiceFormPage : AppPage
         _dateField = Ui.Field("Date", _date, required: true);
         var details = Ui.Stack(0,
             Ui.Columns(16, (Ui.Star(2), _customerField), (Ui.Star(1), _numberField)),
-            Ui.Columns(16, (Ui.Star(1), _dateField), (Ui.Star(1), _paid), (Ui.Star(1), new Border())));
+            Ui.Columns(16, (Ui.Star(1), _dateField), (Ui.Star(1), _paid),
+                (Ui.Star(1), Ui.Field("Payment Method", _method).Also(f => f.Hint = "ACH or Card also limits how Stripe lets them pay."))));
 
         // line items
         _lines = new LineBuilder("No line items yet. Click Add Line to get started.", LineDates.Dates);
         _lines.Changed += () => _summaryTotal.Text = Ui.MoneyGrouped(_lines.Total);
+        _lines.Anchor = () => _date.Date;
         if (existing is not null)
             _lines.SetRows(existing.Lines.Select(l => new InvoiceRowInput(l.Description, InvoiceDetailPage.QtyText(l.Quantity), PyMath.JsToFixedText(l.UnitPrice, 2), l.ServiceStart, l.ServiceEnd)));
 
         var headerTools = Ui.Row(8);
-        // 2.7: no quick-add while Service items is off.
-        var items = Store.Items.Enabled ? Store.Items.Active() : Array.Empty<ProfitDjinn.Core.Model.ServiceItem>();
-        if (items.Count > 0)
-        {
-            var picker = new Dropdown { Width = 240, ItemsSource = items.Select(i => $"{i.Description} — {Ui.Money(i.Price)}").ToList(), MinHeight = 31, FontSize = 13.6 };
-            Input.SetPlaceholder(picker, "Quick-add service…");
-            picker.SelectionChanged += (_, _) =>
-            {
-                if (picker.SelectedIndex < 0) return;
-                var item = items[picker.SelectedIndex];
-                _lines.AddRow(item.Description, "1", PyMath.JsToFixedText(item.Price, 2));
-                picker.SelectedIndex = -1;
-            };
-            headerTools.Children.Add(picker);
-        }
+        // 2.7: no quick-add while Service items is off. 2.15: items are also offered while typing.
+        if (QuickAdd.OfferItems(_lines, Store) is { } picker) headerTools.Children.Add(picker);
         headerTools.Children.Add(Ui.Button("Add Line", "Btn.OutlinePrimary", "plus-lg", () => _lines.AddRow("", "1", "", focus: true), small: true).Margin(8, 0, 0, 0));
 
         var terms = Ui.Stack(0,
@@ -154,7 +159,8 @@ public sealed class InvoiceFormPage : AppPage
         }
         var draft = new InvoiceDraft(
             _customer.SelectedId, _invoiceNumber.Text, _date.Date, _notes.Text,
-            _term1.Text, _term2.Text, _paid.IsChecked == true, _lines.Rows.Select(InvoiceRows.ToDraft).ToList());
+            _term1.Text, _term2.Text, _paid.IsChecked == true, _lines.Rows.Select(InvoiceRows.ToDraft).ToList(),
+            ExpenseUi.SelectedMethod(_method));
         Try(() =>
         {
             if (_id is { } id)

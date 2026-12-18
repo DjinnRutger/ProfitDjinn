@@ -583,6 +583,8 @@ public partial class MainWindow : Window
     public void OpenLink(string url)
     {
         if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
+        // 2.15: test runs never start a browser; the smoke tests read the address from this notice.
+        if (App.Offscreen) { ShowNotice(Notice.Info($"Would open: {url}")); return; }
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

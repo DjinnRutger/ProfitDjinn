@@ -127,6 +127,9 @@ public sealed class BillPage : AppPage
 
         // ---- invoice lines
         _lines.Changed += UpdateTotals;
+        _lines.Anchor = () => _date?.Date;
+        // 2.15: items offered while typing a description (no Quick-add list here: the lines come from the work).
+        _lines.Items = QuickAdd.ActiveItems(Store) is { Count: > 0 } offered ? offered.Select(QuickAdd.Choice).ToList() : null;
         var linesCard = Ui.Card(_lines, "Invoice Lines", "list-ul",
             headerRight: Ui.Row(8,
                 Ui.Button("Rebuild", "Btn.OutlineSecondary", "arrow-clockwise", async () => await Regenerate(false), small: true),

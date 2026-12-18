@@ -111,7 +111,7 @@ public sealed class RecurringFormPage : AppPage
         _end = Ui.DateBox(t.EndDate);
         _modePaid = new RadioButton { Content = "Auto-paid: it's charged automatically, so record it as paid", GroupName = "mode", IsChecked = t.Mode == RecurringMode.Paid, Margin = new Thickness(0, 0, 0, 6) };
         _modeBill = new RadioButton { Content = "Bill: add it as owed, due that day, and I'll record the payment", GroupName = "mode", IsChecked = t.Mode == RecurringMode.Bill };
-        _method = ExpenseUi.MethodPicker(t.Method ?? "credit_card");
+        _method = ExpenseUi.MethodPicker(Store, t.Method ?? "credit_card");
         _notes = Ui.TextArea(t.Notes, 60);
         _active = new CheckBox { Content = "Active", IsChecked = t.IsActive };
 

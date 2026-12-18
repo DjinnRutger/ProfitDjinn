@@ -6,6 +6,7 @@ using ProfitDjinn.App.Controls;
 using ProfitDjinn.App.Infrastructure;
 using ProfitDjinn.App.Shell;
 using ProfitDjinn.Core.Model;
+using ProfitDjinn.Core.Rules;
 
 namespace ProfitDjinn.App.Pages;
 
@@ -38,6 +39,9 @@ public sealed class ItemsPage : AppPage
                 return t;
             }),
             new("Default Price", Ui.Px(130), i => Ui.Text(Ui.Money(i.Price), "Mono").Also(t => t.HorizontalAlignment = HorizontalAlignment.Right), HorizontalAlignment.Right),
+            // 2.15 (review round 2, request 3).
+            new("Service Dates", Ui.Px(190), i => i.ServiceDates == ServiceMonth.None
+                ? Ui.Muted("\u2014", 14.4) : Ui.Text(ServiceMonth.Label(i.ServiceDates), "Body", 14.4)),
             new("Status", Ui.Px(100), i => i.IsActive ? Ui.Badge("Active", "success75") : Ui.Badge("Inactive", "secondary"), HorizontalAlignment.Center),
             new("", Ui.Px(140), i => Ui.Row(4,
                 Ui.IconButton("pencil", "Btn.OutlinePrimary", "Edit", () => Shell.Navigate(Routes.EditItem(Shell, i.Id))),
@@ -66,7 +70,11 @@ public sealed class ItemFormPage : AppPage
     private readonly TextBox _desc;
     private readonly TextBox _price;
     private readonly CheckBox _active;
+    private readonly Dropdown _dates;
     private readonly Field _descField, _priceField;
+
+    private static readonly string[] DateModes = { ServiceMonth.None, ServiceMonth.Current, ServiceMonth.Previous };
+    private static readonly string[] DateLabels = { "None", "Current month (1st to last day)", "Last month (in arrears)" };
 
     public override string NavKey => "items";
     public override IReadOnlyList<Crumb> Crumbs => new[] { new Crumb("Service Items", () => Shell.Navigate(Routes.Items(Shell))), new Crumb(_id is null ? "New Item" : "Edit Item") };
@@ -81,7 +89,9 @@ public sealed class ItemFormPage : AppPage
         _active = new CheckBox { Content = "Active", IsChecked = item.IsActive };
         _descField = Ui.Field("Description", _desc, required: true);
         _priceField = Ui.Field("Default Price ($)", _price, required: true, hint: "This becomes the default price when adding this item to an invoice.");
-
+        _dates = new Dropdown { ItemsSource = DateLabels, SelectedIndex = Math.Max(0, Array.IndexOf(DateModes, item.ServiceDates)) };
+        var datesField = Ui.Field("Default Service Dates", _dates,
+            hint: "Filled in as the line's service dates when this item is added to an invoice, counted from the invoice's date.");
         var buttons = new DockPanel();
         if (id is not null)
         {
@@ -94,7 +104,7 @@ public sealed class ItemFormPage : AppPage
             Ui.Button("Save Item", "Btn.Primary", "check-lg", Save),
             Ui.Button("Cancel", "Btn.OutlineSecondary", null, () => Shell.Navigate(Routes.Items(Shell)))));
 
-        var form = Ui.Stack(0, _descField, _priceField,
+        var form = Ui.Stack(0, _descField, _priceField, datesField,
             Ui.Stack(0, _active, Ui.Text("Inactive items won't appear in the invoice quick-pick list.", "HintText")).Margin(0, 0, 0, 24),
             buttons);
 
@@ -132,8 +142,8 @@ public sealed class ItemFormPage : AppPage
         Try(() =>
         {
             var notice = _id is { } id
-                ? Store.Items.Update(id, _desc.Text, price, _active.IsChecked == true)
-                : Store.Items.Create(_desc.Text, price, _active.IsChecked == true).Notice;
+                ? Store.Items.Update(id, _desc.Text, price, _active.IsChecked == true, DateModes[Math.Max(0, _dates.SelectedIndex)])
+                : Store.Items.Create(_desc.Text, price, _active.IsChecked == true, DateModes[Math.Max(0, _dates.SelectedIndex)]).Notice;
             Shell.Navigate(Routes.Items(Shell), notice);
         });
     }

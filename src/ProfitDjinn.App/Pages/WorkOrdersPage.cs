@@ -46,7 +46,7 @@ public sealed class WorkOrdersPage : AppPage
         left.Children.Add(lead.Margin(0, 4, 0, 0));
 
         // filter + search
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        var tabs = Ui.Row(8);
         tabs.Children.Add(FilterButton("Open Work", "clipboard-check", "Btn.OutlineWarning", "Warning", !all, () => Run(false, _search)));
         tabs.Children.Add(FilterButton("All Tabs", null, "Btn.OutlineSecondary", "Secondary", all, () => Run(true, _search)));
         var box = Ui.TextBox(search, "Search customer, project or work…", 280).Also(t => { t.Style = Ui.Style("Input.Small"); Input.SetPrefixGlyph(t, "search"); });
@@ -113,16 +113,8 @@ public sealed class WorkOrdersPage : AppPage
         return card;
     }
 
-    private static Button FilterButton(string text, string? glyph, string style, string activeBrush, bool active, Action onClick)
-    {
-        var b = Ui.Button(text, style, glyph, onClick, small: true);
-        if (active)
-        {
-            b.SetResourceReference(Button.BackgroundProperty, activeBrush);
-            b.Foreground = activeBrush == "Warning" ? System.Windows.Media.Brushes.Black : System.Windows.Media.Brushes.White;
-        }
-        return b;
-    }
+    private static Button FilterButton(string text, string? glyph, string style, string activeBrush, bool active, Action onClick) =>
+        Ui.FilterTab(text, glyph, style, active, null, onClick);
 
     private void Run(bool all, string search) => Shell.Navigate(Routes.WorkOrders(Shell, all, search.Trim()));
 }

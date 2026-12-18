@@ -47,8 +47,17 @@ public static class StripeUi
     };
 
     /// <summary>The Stripe Dashboard page for a customer (test-mode pages live under /test).</summary>
-    public static string DashboardUrl(string stripeCustomerId, bool live) =>
-        $"https://dashboard.stripe.com/{(live ? "" : "test/")}customers/{stripeCustomerId}";
+    public static string DashboardUrl(string stripeCustomerId, bool live) => StripeUrls.Customer(stripeCustomerId, live);
+
+    /// <summary>2.15 (review round 2, request 6): the invoice's own page in the Stripe Dashboard.</summary>
+    private static Button OpenInStripe(MainWindow shell, StripeInvoiceLink link) =>
+        Named(Ui.Button("Open in Stripe", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(StripeUrls.Invoice(link.StripeId, link.Data.Livemode)), small: true),
+            "Open in Stripe", "Open this invoice in your Stripe Dashboard.");
+
+    /// <summary>2.15: the hosted payment page, as the customer sees it.</summary>
+    private static Button OpenInvoice(MainWindow shell, string url) =>
+        Named(Ui.Button("Open Invoice", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(url), small: true),
+            "Open Invoice", "Open the payment page your customer sees.");
 
     // ------------------------------------------------------------------ choosing the Stripe customer
 
@@ -191,8 +200,19 @@ public static class StripeUi
 
     // ------------------------------------------------------------------ sending
 
-    /// <summary>Links the customer first if needed, shows exactly who Stripe will bill, then sends.</summary>
-    public static async Task SendAsync(MainWindow shell, long invoiceId)
+    /// <summary>2.15 (review round 2, request 4): what a send button does.</summary>
+    public enum SendMode
+    {
+        /// <summary>"Create in Stripe": created and payable by link, not emailed, to check in the Dashboard first.</summary>
+        Create,
+        /// <summary>"Create &amp; Send with Stripe" (and Send Again): created and emailed.</summary>
+        CreateAndSend,
+        /// <summary>"Send with Stripe" on an invoice created earlier and not emailed yet.</summary>
+        SendCreated,
+    }
+
+    /// <summary>Links the customer first if needed, shows exactly who Stripe will bill, then creates and/or sends.</summary>
+    public static async Task SendAsync(MainWindow shell, long invoiceId, SendMode mode = SendMode.CreateAndSend)
     {
         var store = shell.Store;
         var inv = store.Invoices.Get(invoiceId);
@@ -201,20 +221,40 @@ public static class StripeUi
         if (link is null) return;
 
         string to = link.Data.Email.Length > 0
-            ? $"Stripe will email the invoice and a payment link to {link.Data.Email}."
-            : "Stripe has no email for this customer, and it needs one to send the invoice. If you have added it in your Stripe Dashboard since linking, Send reads it from there; otherwise add it there first.";
+            ? mode == SendMode.Create
+                ? $"It is not emailed. Check it with Open in Stripe, then use Send with Stripe here to email it to {link.Data.Email}. It can be paid by its link from now on."
+                : $"Stripe will email the invoice and a payment link to {link.Data.Email}."
+            : "Stripe has no email for this customer, and it needs one for a pay-online invoice. If you have added it in your Stripe Dashboard since linking, this reads it from there; otherwise add it there first.";
+        string? only = StripeMethods.Describe(StripeMethods.For(store.PaymentTypes.InvoiceMethod(invoiceId)));
+        string question = mode switch
+        {
+            SendMode.Create => $"Create invoice {inv.InvoiceNumber} in Stripe for {Ui.Money(inv.BalanceDue)}?",
+            SendMode.SendCreated => $"Email invoice {inv.InvoiceNumber} ({store.Stripe.InvoiceLink(invoiceId)?.Data.Number}) to the customer with Stripe?",
+            _ => $"Send invoice {inv.InvoiceNumber} with Stripe for {Ui.Money(inv.BalanceDue)}?",
+        };
         var body = Ui.Stack(10,
-            Ui.Text($"Send invoice {inv.InvoiceNumber} with Stripe for {Ui.Money(inv.BalanceDue)}?", "Body", 15, wrap: true),
+            Ui.Text(question, "Body", 15, wrap: true),
             Ui.Card(Ui.Stack(2,
                 Ui.Text("BILLING IN STRIPE", "TableHeaderText", 12),
                 Ui.Text(link.Data.Name.Length > 0 ? link.Data.Name : "(no name)", "Strong", 14.4),
                 Ui.Muted(string.Join("  ·  ", new[] { link.Data.Email, link.StripeId }.Where(x => x.Length > 0)), 12.8))),
-            Ui.Muted(to, 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap),
-            Ui.Muted("If you change its lines after sending, Sync with Stripe on the invoice sends the new version (Stripe emails a new link). Payments made online come in with Sync with Stripe.", 13.6)
+            Ui.Muted(to, 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+        if (only is not null && mode != SendMode.SendCreated)
+            body.Children.Add(Ui.Muted($"Payment method: {store.PaymentTypes.Label(store.PaymentTypes.InvoiceMethod(invoiceId))}, so Stripe's payment page offers {(only == "ACH only" ? "bank (ACH) payment only" : "card payment only")}.", 13.6)
                 .Also(t => t.TextWrapping = TextWrapping.Wrap));
-        if (!await shell.OpenDialog("Send with Stripe", "send", body, "Send", () => true, primaryGlyph: "send", maxWidth: 520)) return;
+        body.Children.Add(Ui.Muted(mode == SendMode.SendCreated
+                ? "If you already sent it from the Stripe Dashboard, cancel: sending here emails the customer again."
+                : "If you change its lines afterwards, Sync with Stripe on the invoice replaces the Stripe copy with the new version. Payments made online come in with Sync with Stripe.", 13.6)
+            .Also(t => t.TextWrapping = TextWrapping.Wrap));
+        var (title, button, glyph) = mode switch
+        {
+            SendMode.Create => ("Create in Stripe", "Create", "cloud-upload"),
+            SendMode.SendCreated => ("Send with Stripe", "Send", "send"),
+            _ => ("Create & Send with Stripe", "Create & Send", "send"),
+        };
+        if (!await shell.OpenDialog(title, glyph, body, button, () => true, primaryGlyph: glyph, maxWidth: 520)) return;
 
-        var notice = await Run(shell, () => store.Stripe.SendInvoice(invoiceId));
+        var notice = await Run(shell, () => store.Stripe.SendInvoice(invoiceId, email: mode != SendMode.Create));
         if (notice is not null) shell.Reload(notice);
     }
 
@@ -298,9 +338,15 @@ public static class StripeUi
         if (result.ChangedHere.Count == 0) return null;
         string which = string.Join("\n", result.ChangedHere.Select(c => $"  {c.Number}: Stripe asks {Ui.Money(c.StripeAmount)}, now {Ui.Money(c.Due)}"));
         string these = result.ChangedHere.Count == 1 ? "This invoice was" : "These invoices were";
+        // 2.15: a copy created but never emailed is replaced without emailing.
+        bool anyEmailed = result.ChangedHere.Any(c => c.Emailed);
+        string verb = anyEmailed ? "Send" : "Create Again";
         if (!await shell.Confirm(
-                $"Voids the Stripe invoice and sends a new one; Stripe emails the customer a new link.\n\n{these} changed here after being sent:\n{which}",
-                result.ChangedHere.Count == 1 ? "Void and Send" : $"Void and Send {result.ChangedHere.Count}", title: "Update in Stripe")) return null;
+                (anyEmailed
+                    ? "Voids the Stripe invoice and sends a new one; Stripe emails the customer a new link." + (result.ChangedHere.Any(c => !c.Emailed) ? " (One never emailed is created again without emailing.)" : "")
+                    : "Voids the Stripe invoice and creates a new one, still not emailed.")
+                + $"\n\n{these} changed here after going to Stripe:\n{which}",
+                result.ChangedHere.Count == 1 ? $"Void and {verb}" : $"Void and {verb} {result.ChangedHere.Count}", title: "Update in Stripe")) return null;
         var said = new List<Notice>();
         foreach (var c in result.ChangedHere)
         {
@@ -349,6 +395,7 @@ public static class StripeUi
                 .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 8, 0, 10));
             body.Children.Add(ButtonRow(new[]
             {
+                OpenInStripe(shell, link),
                 Named(Ui.Button("Sync", "Btn.OutlinePrimary", "arrow-repeat", () => _ = SyncInvoiceAsync(shell, inv.Id), small: true), "Sync with Stripe",
                     "Read this invoice's payments from Stripe, then offer to send this version."),
                 Named(Ui.Button("Void", "Btn.OutlineDanger", "x-octagon", () => _ = VoidAsync(shell, inv.Id), small: true), "Void in Stripe",
@@ -357,14 +404,21 @@ public static class StripeUi
         }
         else if (link is { IsOpen: true })
         {
-            badge = Ui.Badge("Waiting in Stripe", "info");
+            // 2.15: created in Stripe and not emailed yet ("Create in Stripe"), or sent.
+            bool created = !link.Data.Emailed;
+            string only = StripeMethods.Describe(link.Data.MethodTypes) is { } d ? $" {d}." : "";
+            badge = created ? Ui.Badge("Created in Stripe", "secondary") : Ui.Badge("Waiting in Stripe", "info");
             body.Children.Add(Ui.Muted($"Stripe invoice {link.Data.Number ?? link.StripeId} for {Ui.Money(link.Data.AmountCents / 100.0)}" +
-                (link.Data.Emailed ? ", emailed by Stripe." : "."), 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+                (created ? ", not sent to the customer yet." : ", emailed by Stripe.") + only, 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
             var buttons = new List<Button>();
+            if (created)
+                buttons.Add(Named(Ui.Button("Send", "Btn.Primary", "send", () => _ = SendAsync(shell, inv.Id, SendMode.SendCreated), small: true), "Send with Stripe",
+                    "Have Stripe email this invoice and its payment link to the customer."));
             if (link.Data.Url is { } url)
             {
                 body.Children.Add(Ui.Text(url, "Body", 12).Also(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.ToolTip = url; t.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont"); }).Margin(0, 8, 0, 8));
-                buttons.Add(Ui.Button("Open", "Btn.OutlineSecondary", "box-arrow-up-right", () => shell.OpenLink(url), small: true));
+                buttons.Add(OpenInStripe(shell, link));
+                buttons.Add(OpenInvoice(shell, url));
                 buttons.Add(Named(Ui.Button("Copy", "Btn.OutlinePrimary", "clipboard", () => { Clipboard.SetText(url); shell.ShowNotice(Notice.Info("Payment link copied.")); }, small: true), "Copy Link",
                     "Copy the payment link to paste into an email or text."));
             }
@@ -382,13 +436,13 @@ public static class StripeUi
             body.Children.Add(Ui.Muted(link.Data.PaidOutOfBand
                 ? "Paid here, so ProfitDjinn told Stripe to stop asking for it."
                 : $"Paid online. Stripe invoice {link.Data.Number ?? link.StripeId}.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
+            body.Children.Add(ButtonRow(new[] { OpenInStripe(shell, link) }).Margin(0, 8, 0, -8));
             // 2.12: Stripe was paid less than is due here (it was asking for an older amount).
             if (canSend)
             {
                 body.Children.Add(Ui.Muted($"{Ui.Money(inv.BalanceDue)} is still due here. Send Again asks Stripe for it.", 13.6)
                     .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 8, 0, 10));
-                body.Children.Add(Ui.Button("Send Again", "Btn.Primary", "send", () => _ = SendAsync(shell, inv.Id), small: true)
-                    .Also(b => b.HorizontalAlignment = HorizontalAlignment.Left));
+                body.Children.Add(CreateButtons(shell, inv.Id, again: true));
             }
         }
         else
@@ -397,20 +451,33 @@ public static class StripeUi
             {
                 badge = Ui.Badge(link.Data.Status == "void" ? "Voided in Stripe" : link.Data.Status, "secondary");
                 body.Children.Add(Ui.Muted("The Stripe copy was voided. You can send it again for the current balance.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 10));
+                body.Children.Add(ButtonRow(new[] { OpenInStripe(shell, link) }).Margin(0, 0, 0, 2));
             }
             if (canSend)
             {
                 if (link is null)
                     body.Children.Add(Ui.Muted("Let the customer pay by card or bank online. Stripe hosts the payment page; payments come back here when you sync.", 13.6)
                         .Also(t => t.TextWrapping = TextWrapping.Wrap).Margin(0, 0, 0, 10));
-                body.Children.Add(Ui.Button(link is null ? "Send with Stripe" : "Send Again", "Btn.Primary", "send", () => _ = SendAsync(shell, inv.Id), small: true)
-                    .Also(b => b.HorizontalAlignment = HorizontalAlignment.Left));
+                body.Children.Add(CreateButtons(shell, inv.Id, again: link is not null));
             }
             else if (link is null)
                 body.Children.Add(Ui.Muted(inv.Paid ? "Paid; nothing to collect online." : "Less than $0.50 is due, which Stripe can't collect.", 13.6).Also(t => t.TextWrapping = TextWrapping.Wrap));
         }
         return Ui.Card(body, "Online Payment", "credit-card", headerRight: badge);
     }
+
+    /// <summary>
+    /// 2.15 (review round 2, request 4): "Create in Stripe" (to check it in the Dashboard before it
+    /// goes to the customer), then "Create &amp; Send with Stripe". After a void or a part payment in
+    /// Stripe the labels say "Again".
+    /// </summary>
+    private static FrameworkElement CreateButtons(MainWindow shell, long invoiceId, bool again) => ButtonRow(new[]
+    {
+        Named(Ui.Button(again ? "Create Again" : "Create in Stripe", "Btn.OutlinePrimary", "cloud-upload", () => _ = SendAsync(shell, invoiceId, SendMode.Create), small: true),
+            again ? "Create in Stripe Again" : "Create in Stripe", "Create the invoice in Stripe without emailing it, to check it in your Stripe Dashboard first."),
+        Named(Ui.Button(again ? "Create & Send Again" : "Create & Send with Stripe", "Btn.Primary", "send", () => _ = SendAsync(shell, invoiceId, SendMode.CreateAndSend), small: true),
+            again ? "Send Again" : "Create & Send with Stripe", "Create the invoice in Stripe and have Stripe email it to the customer."),
+    });
 
     /// <summary>
     /// 2.12. Buttons in one row, 8px apart like the other button rows. On a narrow window or a large

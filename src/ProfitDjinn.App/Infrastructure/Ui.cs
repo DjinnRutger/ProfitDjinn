@@ -233,6 +233,43 @@ public static class Ui
 
     public static Badge Badge(string text, string kind, bool big = false) => new() { Text = text, Kind = kind, Big = big };
 
+    /// <summary>2.15. One status filter button (All / Unpaid / Paid...). Put them in <c>Ui.Row(8)</c> so they never
+    /// touch. Text and count badge are centred vertically, and the badge's negative margin keeps the button the same
+    /// height as its neighbours. Active = the outline button shown filled (Bootstrap .active). The accessible name is
+    /// the text, which the smoke tests click.</summary>
+    public static Button FilterTab(string text, string? glyph, string style, bool active, UIElement? badge, Action onClick)
+    {
+        var label = Text(text, "Body", 12.8).Also(t =>
+        {
+            t.VerticalAlignment = VerticalAlignment.Center;
+            t.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding("Foreground") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1) });
+        });
+        var content = Row(0, label);
+        if (badge is FrameworkElement fe)
+        {
+            fe.VerticalAlignment = VerticalAlignment.Center;
+            fe.Margin = new Thickness(6, -3, 0, -3);
+            content.Children.Add(fe);
+        }
+        var b = new Button { Content = content, Style = Style(style), VerticalContentAlignment = VerticalAlignment.Center };
+        Btn.SetSmall(b, true);
+        if (glyph is not null) Btn.SetIcon(b, glyph);
+        System.Windows.Automation.AutomationProperties.SetName(b, text);
+        if (active)
+        {
+            b.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty, style switch
+            {
+                "Btn.OutlineWarning" => "Warning",
+                "Btn.OutlineSuccess" => "Success",
+                "Btn.OutlineInfo" => "Info",
+                _ => "Secondary",
+            });
+            b.Foreground = style == "Btn.OutlineWarning" ? System.Windows.Media.Brushes.Black : System.Windows.Media.Brushes.White;
+        }
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
     public static T Also<T>(this T element, Action<T> setup)
     {
         setup(element);
