@@ -16,8 +16,11 @@ public sealed class ItemService
         _settings = settings;
     }
 
-    /// <summary>2.7. Settings > Features. Off hides Items and the invoice quick-add; nothing is deleted.</summary>
-    public bool Enabled => _settings?.GetBool(SettingKeys.ItemsEnabled) ?? true;
+    /// <summary>
+    /// 2.7. Settings > Features. Off hides Items and the invoice quick-add; nothing is deleted.
+    /// 2.14: meters are made from service items, so Items stays on while Meters is on.
+    /// </summary>
+    public bool Enabled => _settings is null || _settings.GetBool(SettingKeys.ItemsEnabled) || _settings.GetBool(SettingKeys.MetersEnabled);
 
     public IReadOnlyList<ServiceItem> List(bool includeInactive) => _db.Run(db => db.Query<ServiceItem>(
         includeInactive
@@ -58,7 +61,11 @@ public sealed class ItemService
     public Notice Delete(long id)
     {
         var item = Get(id);
-        _db.Run(db => db.Execute("DELETE FROM service_items WHERE id = @id", new { id }));
+        _db.Run(db =>
+        {
+            MeterService.ForgetItem(db, id);
+            db.Execute("DELETE FROM service_items WHERE id = @id", new { id });
+        });
         return Notice.Warning($"Item '{item.Description}' deleted.");
     }
 

@@ -561,6 +561,43 @@ public static class Schema
         "CREATE INDEX IF NOT EXISTS ix_pending_invoice_lines_pending_id ON pending_invoice_lines (pending_id)",
     };
 
+    /// <summary>2.14. Meters: usage per customer, and each meter's months (overrides and what was billed).</summary>
+    private static readonly string[] MeterTables =
+    {
+        """
+        CREATE TABLE IF NOT EXISTS customer_meters (
+        	id INTEGER NOT NULL,
+        	customer_id INTEGER NOT NULL,
+        	service_item_id INTEGER,
+        	description VARCHAR(500) NOT NULL,
+        	default_quantity FLOAT NOT NULL DEFAULT 0,
+        	default_unit_price FLOAT NOT NULL DEFAULT 0,
+        	bills VARCHAR(10) NOT NULL DEFAULT 'current',
+        	is_active BOOLEAN NOT NULL DEFAULT 1,
+        	created_at DATETIME,
+        	PRIMARY KEY (id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_customer_meters_customer_id ON customer_meters (customer_id)",
+        """
+        CREATE TABLE IF NOT EXISTS meter_periods (
+        	id INTEGER NOT NULL,
+        	meter_id INTEGER NOT NULL,
+        	period VARCHAR(7) NOT NULL,
+        	quantity FLOAT,
+        	unit_price FLOAT,
+        	total FLOAT,
+        	billed_quantity FLOAT,
+        	billed_amount FLOAT,
+        	invoice_id INTEGER,
+        	pending_id INTEGER,
+        	billed_at DATETIME,
+        	PRIMARY KEY (id)
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_meter_periods ON meter_periods (meter_id, period)",
+    };
+
     /// <summary>Run at every start. Safe to run any number of times.</summary>
     public static void Ensure(Database database)
     {
@@ -578,6 +615,7 @@ public static class Schema
             foreach (string sql in PurchaseOrderTables) db.Execute(sql, transaction: tx);
             foreach (string sql in StripeTables) db.Execute(sql, transaction: tx);
             foreach (string sql in PendingInvoiceTables) db.Execute(sql, transaction: tx);
+            foreach (string sql in MeterTables) db.Execute(sql, transaction: tx);
             db.Execute("""
                 DELETE FROM invoice_line_service WHERE NOT EXISTS
                     (SELECT 1 FROM invoice_lines l WHERE l.id = invoice_line_service.line_id AND l.invoice_id = invoice_line_service.invoice_id
@@ -614,6 +652,10 @@ public static class Schema
         // 2.13 (a 2.4 table, not a 1.x one): the approval queue.
         if (!Columns(db, tx, "recurring_invoices").Contains("require_approval"))
             db.Execute("ALTER TABLE recurring_invoices ADD COLUMN require_approval BOOLEAN NOT NULL DEFAULT 0", transaction: tx);
+
+        // 2.14 (a 2.4 table): a metered line bills a customer meter; NULL is a fixed line.
+        if (!Columns(db, tx, "recurring_invoice_lines").Contains("meter_id"))
+            db.Execute("ALTER TABLE recurring_invoice_lines ADD COLUMN meter_id INTEGER", transaction: tx);
 
         // 2.6 (2.2 tables, not 1.x ones): cost of revenue, and who paid an expense.
         if (!Columns(db, tx, "expense_categories").Contains("cost_of_revenue"))

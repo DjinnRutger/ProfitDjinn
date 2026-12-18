@@ -31,6 +31,7 @@ public sealed class Store
     public BankService Banking { get; }
     public ProfitService Profit { get; }
     public PurchaseOrderService PurchaseOrders { get; }
+    public MeterService Meters { get; }
     public UpdateService Updates { get; }
     public StripeService Stripe { get; }
 
@@ -72,6 +73,7 @@ public sealed class Store
         Banking = new BankService(Database, Settings, today);
         Profit = new ProfitService(Database, today);
         PurchaseOrders = new PurchaseOrderService(Database, Settings, today);
+        Meters = new MeterService(Database, Settings, today);
         Updates = new UpdateService(Settings, today, appVersion);
         // Payments arrive by Sync (at start, on a button, on a timer), never here.
         Stripe = new StripeService(Database, Settings, Invoices, new StripeKeyStore(paths.StripeKeyPath), today,

@@ -182,6 +182,7 @@ public sealed class InvoiceService
             new { id }, tx);
         StripeLinks.RequireNotOpen(db, tx, id, number, "be deleted");
         RecurringInvoiceService.ForgetInvoices(db, tx, "id = @id", new { id });
+        MeterService.ForgetInvoices(db, tx, "id = @id", new { id });
         StripeLinks.ForgetInvoices(db, tx, "id = @id", new { id });
         BankService.UnlinkInvoicePayments(db, tx, "invoice_id = @id", new { id });
         DeleteLines(db, tx, "invoice_id = @id", new { id });

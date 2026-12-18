@@ -95,4 +95,13 @@ public sealed class RecurringInvoiceLine
 
     /// <summary>2.5. Print the period each invoice covers as this line's service dates.</summary>
     public bool BillPeriod { get; set; }
+
+    /// <summary>
+    /// 2.14. A metered line: quantity and price come from this customer meter for the month the
+    /// meter bills. Null is a fixed line. On load, Quantity and Amount are the meter's defaults
+    /// (0 while the meter is off), so the schedule's totals and MRR follow the meter.
+    /// </summary>
+    public long? MeterId { get; set; }
+    public CustomerMeter? Meter { get; set; }
+    public bool IsMetered => MeterId is not null;
 }

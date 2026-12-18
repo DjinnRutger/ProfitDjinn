@@ -11,11 +11,16 @@ namespace ProfitDjinn.Core.Rules;
 /// invoice line, which fills the service dates with the period each invoice covers.
 /// </remarks>
 public sealed record InvoiceRowInput(string Description, string Quantity, string UnitPrice,
-    DateOnly? ServiceStart = null, DateOnly? ServiceEnd = null, bool BillPeriod = false);
+    DateOnly? ServiceStart = null, DateOnly? ServiceEnd = null, bool BillPeriod = false,
+    long? MeterId = null, string? MeterPeriod = null);
 
-/// <summary>An invoice line ready to save: quantity and extended amount (plus the 2.5 service dates).</summary>
+/// <summary>
+/// An invoice line ready to save: quantity and extended amount (plus the 2.5 service dates).
+/// 2.14: <c>MeterId</c> marks a metered line (a recurring line's meter; on a pending invoice, with the month it bills).
+/// </summary>
 public sealed record InvoiceLineDraft(string Description, double Quantity, double Amount,
-    DateOnly? ServiceStart = null, DateOnly? ServiceEnd = null, bool BillPeriod = false);
+    DateOnly? ServiceStart = null, DateOnly? ServiceEnd = null, bool BillPeriod = false,
+    long? MeterId = null, string? MeterPeriod = null);
 
 /// <summary>
 /// How 1.x's JavaScript turned the line builder's text boxes into numbers, because the
@@ -44,7 +49,7 @@ public static class InvoiceRows
     {
         double qty = Quantity(row.Quantity);
         return new InvoiceLineDraft((row.Description ?? "").Trim(), qty, qty * Price(row.UnitPrice),
-            row.ServiceStart, row.ServiceEnd, row.BillPeriod);
+            row.ServiceStart, row.ServiceEnd, row.BillPeriod, row.MeterId, row.MeterPeriod);
     }
 
     /// <summary>The live total under the line builder: sum of qty * price, plain addition.</summary>

@@ -67,6 +67,9 @@ public static class SettingKeys
 
     /// <summary>2.9. Purchase orders on/off (off by default), and their numbering (as invoices).</summary>
     public const string PurchaseOrdersEnabled = "purchase_orders_enabled";
+
+    /// <summary>2.14. Meters on/off (off by default). Holds Service items on while on.</summary>
+    public const string MetersEnabled = "meters_enabled";
     public const string PurchaseOrderPrefix = "po_prefix";
     public const string PurchaseOrderNextNumber = "po_next_number";
 
