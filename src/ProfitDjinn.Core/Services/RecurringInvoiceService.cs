@@ -408,9 +408,9 @@ public sealed class RecurringInvoiceService
     }
 
     /// <summary>Keeps it in the queue but out of Approve Selected until released.</summary>
-    public Notice Hold(long pendingId) => SetStatus(pendingId, PendingStatus.Held, "held. It stays here, and Approve Selected leaves it out until you release it.");
+    public Notice Hold(long pendingId) => SetStatus(pendingId, PendingStatus.Held, "is on hold. It stays here, and Approve Selected leaves it out until you release it.");
 
-    public Notice Release(long pendingId) => SetStatus(pendingId, PendingStatus.Pending, "released: it is waiting for approval again.");
+    public Notice Release(long pendingId) => SetStatus(pendingId, PendingStatus.Pending, "was released and is waiting for approval again.");
 
     /// <summary>
     /// Cancels it: no invoice is made for that date. The date stays used up (its run row is kept,
@@ -443,6 +443,9 @@ public sealed class RecurringInvoiceService
             var p = LoadPending(db, tx, pendingId).SingleOrDefault() ?? throw PendingNotFound();
             db.Execute("UPDATE pending_invoices SET invoice_date = @date, notes = @Notes, term1 = @Term1, term2 = @Term2 WHERE id = @pendingId",
                 new { date = draft.InvoiceDate, Notes = draft.Notes ?? "", Term1 = draft.Term1 ?? "", Term2 = draft.Term2 ?? "", pendingId }, tx);
+            // Every saved line is marked Edited and keeps no meter link. Nothing reads those in 2.13.
+            // Metered lines (later) must carry meter_id/meter_period through an edit and mark only
+            // the lines actually changed, or any save would detach them from their meters.
             db.Execute("DELETE FROM pending_invoice_lines WHERE pending_id = @pendingId", new { pendingId }, tx);
             SavePendingLines(db, tx, pendingId, lines.Select(l => new PendingInvoiceLine
             {

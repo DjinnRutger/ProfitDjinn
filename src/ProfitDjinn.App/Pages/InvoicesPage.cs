@@ -74,6 +74,7 @@ public sealed class InvoicesPage : AppPage
 
         var page = new StackPanel();
         page.Children.Add(header);
+        if (PendingCard() is { } pending) page.Children.Add(pending.Margin(0, 0, 0, 24));
         var upcoming = UpcomingCard();
         if (upcoming is not null) page.Children.Add(upcoming.Margin(0, 0, 0, 24));
         page.Children.Add(Ui.Card(bar, bodyPadding: new Thickness(16)).Margin(0, 0, 0, 24));
@@ -150,7 +151,9 @@ public sealed class InvoicesPage : AppPage
             new("Amount", Ui.Auto, u => Ui.Text(Ui.Money(u.Total), "Money"), HorizontalAlignment.Right),
             new("", Ui.Auto, u => Ui.Row(4,
                 Ui.IconButton("eye", "Btn.OutlineSecondary", "View", () => Shell.Navigate(Routes.Upcoming(Shell, u.Schedule.Id, u.Date))),
-                Ui.IconButton("send", "Btn.OutlineSuccess", "Issue now", () => IssueNow(u)),
+                u.Schedule.RequireApproval
+                    ? Ui.IconButton("hourglass-split", "Btn.OutlineSuccess", "Create for review", () => CreateForReview(u))
+                    : Ui.IconButton("send", "Btn.OutlineSuccess", "Issue now", () => IssueNow(u)),
                 Ui.IconButton("skip-forward", "Btn.OutlineWarning", "Skip this one", () => Skip(u))), HorizontalAlignment.Right),
         };
         FrameworkElement body = upcoming.Count == 0
@@ -158,6 +161,42 @@ public sealed class InvoicesPage : AppPage
                 Ui.Empty("calendar-event", "Nothing upcoming: every recurring invoice is paused or has ended.", "Manage recurring invoices.", () => Shell.Navigate(Routes.RecurringInvoices(Shell))))
             : Table.Build(columns, upcoming, onRowClick: u => Shell.Navigate(Routes.Upcoming(Shell, u.Schedule.Id, u.Date)));
         return Ui.Card(body, "Upcoming", "calendar-event", "Info", headerRight: Ui.Badge(upcoming.Count.ToString(), "info"), bodyPadding: new Thickness(0));
+    }
+
+    /// <summary>
+    /// 2.13. Recurring invoices waiting for approval: the first five, and a button to the full list.
+    /// Shown only while one is waiting.
+    /// </summary>
+    private FrameworkElement? PendingCard()
+    {
+        var pending = Store.RecurringInvoices.ListPending();
+        if (pending.Count == 0) return null;
+        var columns = new List<Column<PendingInvoice>>
+        {
+            new("Date", Ui.Auto, p => Ui.Text(Ui.Date(p.InvoiceDate), "Body", 14.4)),
+            new("Customer", Ui.Star(), p => Ui.Link(PendingUi.Who(p), () => Shell.Navigate(Routes.Customer(Shell, p.CustomerId)), bold: false)),
+            new("Invoice", Ui.Star(1.3), p => Ui.Text(p.Lines.FirstOrDefault()?.Description ?? "", "Body", 14.4)
+                .Also(t => t.TextTrimming = TextTrimming.CharacterEllipsis)),
+            new("Amount", Ui.Auto, p => Ui.Text(Ui.Money(p.Total), "Money"), HorizontalAlignment.Right),
+            new("Status", Ui.Auto, PendingUi.Status, HorizontalAlignment.Center),
+            new("", Ui.Auto, p => PendingInvoicesPage.Actions(Shell, p), HorizontalAlignment.Right),
+        };
+        FrameworkElement body = Table.Build(columns, pending.Take(5), onRowClick: p => Shell.Navigate(Routes.PendingInvoice(Shell, p.Id)));
+        var right = Ui.Row(8, Ui.Badge(pending.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), "warningdark"),
+            Ui.Button(pending.Count > 5 ? $"Review All {pending.Count}" : "Review All", "Btn.OutlineSecondary", "list-check", () => Shell.Navigate(Routes.PendingInvoices(Shell)), small: true));
+        return Ui.Card(body, "Pending Approval", "hourglass-split", "Warning", headerRight: right, bodyPadding: new Thickness(0));
+    }
+
+    private async void CreateForReview(UpcomingInvoice u)
+    {
+        if (!await Shell.Confirm($"Create the {Ui.Date(u.Date)} invoice for {u.Schedule.Customer?.Name} for review now? It goes to Pending Approval, keeps its date, and the schedule moves on. Nothing is created as an invoice until you approve it.",
+                "Create for Review", title: "Create this invoice for review?"))
+            return;
+        Try(() =>
+        {
+            var made = Store.RecurringInvoices.CreateForReview(u.Schedule.Id, u.Date);
+            Shell.Navigate(Routes.PendingInvoice(Shell, made.PendingId), Notice.Success($"The {Ui.Date(made.Date)} invoice for {made.CustomerName} is waiting for approval."));
+        });
     }
 
     private async void IssueNow(UpcomingInvoice u)

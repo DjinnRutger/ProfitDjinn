@@ -92,6 +92,8 @@ public class ApprovalQueueTests
         Assert.Equal(new DateOnly(2026, 12, 1), invoice.Date);
         Assert.Equal(580.0, invoice.Total);
         Assert.False(invoice.Paid);
+        var support = invoice.Lines.Single(l => l.Description == "Support");
+        Assert.Equal((new DateOnly(2026, 12, 1), new DateOnly(2026, 12, 31)), (support.ServiceStart, support.ServiceEnd));
         Assert.Equal(new DateOnly(2026, 11, 1), c.Store.Invoices.Get(second.InvoiceId).Date);
         Assert.Empty(c.R.ListPending());
         Assert.Equal(2, Count(c.Store, $"SELECT COUNT(*) FROM recurring_invoice_runs WHERE recurring_id = {id} AND invoice_id IS NOT NULL"));
