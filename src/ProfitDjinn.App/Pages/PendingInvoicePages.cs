@@ -71,7 +71,7 @@ public static class PendingUi
         try { issued = store.RecurringInvoices.Approve(p.Id); }
         catch (UserFacingException ex) { shell.ShowError(ex.Message); return; }
         shell.Navigate(Routes.Invoice(shell, issued.InvoiceId), Notice.Info($"Invoice {issued.InvoiceNumber} approved. Sending it with Stripe..."));
-        var notice = await StripeUi.Run(shell, () => store.Stripe.SendApproved(new[] { issued }));
+        var notice = await StripeUi.Run(shell, () => store.Stripe.SendApproved(new[] { issued })!);
         if (notice is not null) shell.Reload(notice);
     }
 

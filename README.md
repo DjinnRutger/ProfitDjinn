@@ -30,6 +30,11 @@ Windows SmartScreen may warn because the file is not code-signed; choose More in
   and Print, PDF or **Issue Now** to send it early (it keeps its scheduled date). **Skip**
   passes on one date. A line can print the period it bills as its service dates. The
   Dashboard counts the invoices due in the next 30 days.
+- **Approval before invoicing** (2.13): tick **Require approval** on a recurring invoice and each
+  one waits under **Pending Approval** on the Invoices page instead of being created. Check it,
+  change its date, lines or notes, then **Approve** (it gets its number then; nothing is sent),
+  **Approve & Send** (with Stripe on), **Hold** it out of **Approve Selected**, or **Cancel** that
+  date. A waiting invoice counts in no total or report.
 - **Revenue**: collected revenue by month or year, by customer, and your top ten customers
   over the last 12 months.
 - **Items**: a price list for quick-adding common lines.
