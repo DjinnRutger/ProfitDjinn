@@ -156,6 +156,7 @@ public sealed class MeterService
         var checks = new Checks();
         if (values.Quantity is < 0) checks.Add("quantity", "Enter 0 or more.");
         if (values.UnitPrice is < 0) checks.Add("unit_price", "Enter 0 or more.");
+        else if (values.UnitPrice is { } up && !FourPlaces(up)) checks.Add("unit_price", TooFine);
         if (values.Total is < 0) checks.Add("total", "Enter 0 or more.");
         checks.ThrowIfAny();
         return _db.InTransaction((db, tx) =>
@@ -268,18 +269,36 @@ public sealed class MeterService
 
     // ------------------------------------------------------------------ helpers
 
+    /// <summary>
+    /// Meter prices are kept to 4 decimal places: the forms print them that way (MeterUi.PriceText),
+    /// so a finer price would be rounded the next time the form is saved.
+    /// </summary>
+    private static bool FourPlaces(double p) => Math.Abs(p - PyMath.Round(p, 4)) < 1e-9;
+    private const string TooFine = "Use at most 4 decimal places, e.g. 0.0035.";
+
     private static MeterValue ValueOf(CustomerMeter m, string period, MeterPeriodRow? row, IReadOnlyDictionary<long, string> numbers)
     {
         string? number = row?.InvoiceId is { } inv ? numbers.GetValueOrDefault(inv) : null;
         if (row is { InvoiceId: not null, BilledAmount: { } billed })
-            return new MeterValue(m, period, row.BilledQuantity ?? 0, billed, Changed: false, row.InvoiceId, number, null);
+        {
+            double bq = row.BilledQuantity ?? 0;
+            return new MeterValue(m, period, bq, billed, Changed: false, row.InvoiceId, number, null)
+            {
+                UnitPrice = bq != 0 ? billed / bq : row.UnitPrice ?? m.DefaultUnitPrice,
+            };
+        }
         double qty = row?.Quantity ?? m.DefaultQuantity;
         double price = row?.UnitPrice ?? m.DefaultUnitPrice;
         double amount = row?.Total ?? PyMath.Round(qty * price, 2);
+        // A set total with no quantity bills as 1 x the total: an invoice line of quantity 0 would
+        // come back from any line form as $0.
+        if (row?.Total is not null && qty == 0) qty = 1;
         bool changed = row is not null && (row.Quantity is not null || row.UnitPrice is not null || row.Total is not null);
         return new MeterValue(m, period, qty, amount, changed, row?.InvoiceId, number, row?.PendingId)
         {
             SetQuantity = row?.Quantity, SetUnitPrice = row?.UnitPrice, SetTotal = row?.Total,
+            // The price itself, not amount / quantity: a month at quantity 0 still shows its rate.
+            UnitPrice = row?.Total is { } total && qty != 0 ? total / qty : price,
         };
     }
 
@@ -334,6 +353,7 @@ public sealed class MeterService
         checks.RequireText("description", description, 500);
         if (d.DefaultQuantity is < 0) checks.Add("default_quantity", "Enter 0 or more.");
         if (d.DefaultUnitPrice is < 0) checks.Add("default_unit_price", "Enter 0 or more.");
+        else if (d.DefaultUnitPrice is { } up && !FourPlaces(up)) checks.Add("default_unit_price", TooFine);
         if (!MeterBills.IsValid(d.Bills)) checks.Add("bills", "Choose the current month or the previous month.");
         if (d.ServiceItemId is { } item && !_db.Run(db => db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM service_items WHERE id = @item)", new { item })))
             checks.Add("item", "That service item no longer exists. Choose another.");

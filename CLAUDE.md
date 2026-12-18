@@ -34,7 +34,7 @@ setting values forward. Keep it: existing databases depend on it.
     `Table` (Bootstrap table look), `LineBuilder`, `SuggestBox`, `BarChart`, `DoughnutChart`.
   - `Themes/`: `Theme.Light/Dark/Terminal.xaml` (same keys each) and `Controls.xaml`.
     `ThemeManager` swaps them and derives the brand brushes from `primary_color`.
-- `tests/ProfitDjinn.Tests`: xUnit, 284 tests including the parity tests (2.14).
+- `tests/ProfitDjinn.Tests`: xUnit, 286 tests including the parity tests (2.14).
 - `docs/port-spec.md` (behaviour) and `docs/design-spec.md` (look). "Fixed in 2.0" in the
   port spec lists every 1.x bug deliberately not copied. Read them before changing a screen.
 
@@ -508,8 +508,12 @@ A recurring invoice with **Require approval** (`recurring_invoices.require_appro
   delete clears `service_item_id`. New delete paths must do the same.
 - Items is held on while Meters is on (`ItemService.Enabled`, the Vendors pattern in Settings).
 - `LineBuilder.Metered` opts a form into metered rows (caption; locked on the schedule form,
-  unlocked in the pending form). Other forms never set it. Meter prices show up to 4 decimals
-  (`MeterUi.Price`) so $0.035 is not rounded in a form and saved back changed.
+  unlocked in the pending form). Other forms never set it. Meter prices are kept to 4 decimals
+  (refused beyond) and written with `Rules/MeterPrice.Text`, so $0.035 is not rounded in a form and
+  saved back changed; `SameAsShown` allows only that rounding (qty x 0.00005 + 0.005).
+- A month's unit price is the rate itself (`MeterValue.UnitPrice`, `PendingInvoiceLine.MeterUnitPrice`),
+  never amount / quantity, so a month at quantity 0 shows $0.02. A set total with quantity 0 bills as
+  1 x the total.
 - Smoke: `tools/Smoke/Smoke-Meters.ps1`. `MeterTests` covers the billing rules.
 
 ## 1.x reference (Flask, in legacy/)

@@ -670,6 +670,7 @@ public sealed class RecurringInvoiceService
             {
                 if (MeterService.ValueIn(db, tx, l.MeterId!.Value, l.MeterPeriod!) is not { } v) continue;
                 l.MeterName = v.Meter.Description;
+                l.MeterUnitPrice = v.UnitPrice;
                 if (l.Edited) continue;
                 l.Quantity = v.Quantity;
                 l.Amount = v.Amount;
@@ -679,14 +680,15 @@ public sealed class RecurringInvoiceService
     }
 
     /// <summary>
-    /// 2.14. A metered line came back from the edit form as it was shown. The form prints the unit
-    /// price to the cent, so the amount it sends back can be off by up to half a cent per unit.
+    /// 2.14. A metered line came back from the edit form as it was shown. The form prints a metered
+    /// unit price to 4 decimal places (MeterUi.PriceText), so the amount it sends back can be off by
+    /// half of 0.0001 per unit plus the cent rounding; any real price edit (0.0001 or more) is larger.
     /// </summary>
     private static bool SameAsShown(PendingInvoiceLine shown, InvoiceLineDraft back) =>
         shown.Description == back.Description
         && shown.ServiceStart == back.ServiceStart && shown.ServiceEnd == back.ServiceEnd
         && shown.Quantity == back.Quantity
-        && Math.Abs(PyMath.Round(back.Amount, 2) - shown.Amount) <= Math.Abs(shown.Quantity) * 0.005 + 0.005;
+        && Math.Abs(PyMath.Round(back.Amount, 2) - shown.Amount) <= Math.Abs(shown.Quantity) * 0.00005 + 0.005 + 1e-9;
 
     private static UserFacingException PendingNotFound() =>
         new("That pending invoice is no longer waiting. It may have been approved or cancelled.");

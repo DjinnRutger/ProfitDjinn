@@ -297,6 +297,54 @@ public class MeterTests
     }
 
     [Fact]
+    public void A_waiting_line_shows_the_meter_rate_and_a_small_price_edit_on_a_big_quantity_sticks()
+    {
+        var c = Open(new DateOnly(2026, 12, 15));
+        long cust = Customer(c.Store);
+        long ai = Meter(c, cust, "AI usage", 0, 0.02);
+        long fax = Meter(c, cust, "Fax pages", 240, 0.035);
+        c.R.Create(new RecurringInvoiceDraft(cust, BillingInterval.Month, new DateOnly(2026, 12, 1), 1, null, "", "", "", true,
+            new[] { new InvoiceLineDraft("AI", 0, 0, MeterId: ai), new InvoiceLineDraft("Fax", 0, 0, MeterId: fax) }, RequireApproval: true));
+        c.R.GenerateDue();
+        var p = Assert.Single(c.R.ListPending());
+        Assert.Equal((0.0, 0.02), (p.Lines[0].Quantity, p.Lines[0].UnitPrice));   // the rate, not $0.00
+        Assert.Equal((240.0, 0.035, 8.4), (p.Lines[1].Quantity, p.Lines[1].UnitPrice, p.Lines[1].Amount));
+
+        // Saved untouched: both still follow (0.035 is printed as 0.035, not rounded to 0.04).
+        c.R.UpdatePending(p.Id, Draft(p, p.Lines.Select(Row)));
+        p = c.R.GetPending(p.Id);
+        Assert.All(p.Lines, l => Assert.True(l.FollowsMeter));
+
+        // 22,400 at 0.02, changed in the queue to 0.024: a $89.60 change must not be taken for rounding.
+        c.M.SetMonth(ai, "2026-12", new MeterMonthDraft(22400, null, null));
+        p = c.R.GetPending(p.Id);
+        Assert.Equal(448.0, p.Lines[0].Amount);
+        c.R.UpdatePending(p.Id, Draft(p, new[] { Row(p.Lines[0], "0.024"), Row(p.Lines[1]) }));
+        p = c.R.GetPending(p.Id);
+        Assert.Equal((537.6, false), (p.Lines[0].Amount, p.Lines[0].FollowsMeter));
+        Assert.True(p.Lines[1].FollowsMeter);
+        c.M.SetMonth(ai, "2026-12", new MeterMonthDraft(1, null, null));
+        Assert.Equal(537.6, c.R.GetPending(p.Id).Lines[0].Amount);
+    }
+
+    [Fact]
+    public void Meter_prices_stop_at_four_places_and_a_set_total_with_no_quantity_bills_as_one()
+    {
+        var c = Open(new DateOnly(2026, 12, 15));
+        long cust = Customer(c.Store);
+        Assert.Throws<ValidationException>(() => c.M.Create(new MeterDraft(cust, null, "Tokens", 0, 0.00002, MeterBills.Current, true)));
+        long m = Meter(c, cust, "Tokens", 0, 0.0002);
+        Assert.Throws<ValidationException>(() => c.M.SetMonth(m, "2026-12", new MeterMonthDraft(null, 0.00015, null)));
+        Assert.Equal("0.0002", MeterPrice.Text(0.0002));
+        Assert.Equal("0.035", MeterPrice.Text(0.035));
+        Assert.Equal("40.00", MeterPrice.Text(40));
+
+        c.M.SetMonth(m, "2026-12", new MeterMonthDraft(null, null, 145.5));
+        var v = c.M.Value(m, "2026-12");
+        Assert.Equal((1.0, 145.5, 145.5), (v.Quantity, v.UnitPrice, v.Amount));
+    }
+
+    [Fact]
     public void Meters_keep_service_items_on_and_start_off()
     {
         var c = Open(new DateOnly(2026, 11, 15));
@@ -311,8 +359,10 @@ public class MeterTests
     private static PendingInvoiceDraft Draft(PendingInvoice p, IEnumerable<InvoiceLineDraft> lines) =>
         new(p.InvoiceDate, p.Notes ?? "", p.Term1 ?? "", p.Term2 ?? "", lines.ToList());
 
-    /// <summary>A line as the edit form sends it back: the unit price printed to the cent, then multiplied out.</summary>
-    private static InvoiceLineDraft Row(PendingInvoiceLine l) =>
-        InvoiceRows.ToDraft(new InvoiceRowInput(l.Description, PyMath.Repr(l.Quantity), PyMath.JsToFixedText(l.UnitPrice, 2),
+    /// <summary>A line as the edit form sends it back: the price as printed (metered lines to 4 places), then multiplied out.</summary>
+    private static InvoiceLineDraft Row(PendingInvoiceLine l) => Row(l, l.IsMetered ? MeterPrice.Text(l.UnitPrice) : PyMath.JsToFixedText(l.UnitPrice, 2));
+
+    private static InvoiceLineDraft Row(PendingInvoiceLine l, string price) =>
+        InvoiceRows.ToDraft(new InvoiceRowInput(l.Description, PyMath.Repr(l.Quantity), price,
             l.ServiceStart, l.ServiceEnd, MeterId: l.MeterId, MeterPeriod: l.MeterPeriod));
 }

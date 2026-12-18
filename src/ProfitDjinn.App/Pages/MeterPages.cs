@@ -23,11 +23,7 @@ public static class MeterUi
     public static string Price(double p) => "$" + PriceText(p);
 
     /// <summary>The same without the dollar sign, for a text box.</summary>
-    public static string PriceText(double p)
-    {
-        if (PyMath.Round(p, 2) == PyMath.Round(p, 4)) return PyMath.JsToFixedText(p, 2);
-        return PyMath.JsToFixedText(p, 4).TrimEnd('0');
-    }
+    public static string PriceText(double p) => MeterPrice.Text(p);
 
     /// <summary>"Default", "This month", "Waiting", "Billed", or "Off".</summary>
     public static FrameworkElement Status(MeterValue v) =>

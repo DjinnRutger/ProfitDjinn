@@ -78,7 +78,8 @@ public sealed record MeterValue(
     public double? SetUnitPrice { get; init; }
     public double? SetTotal { get; init; }
 
-    public double UnitPrice => Quantity != 0 ? Amount / Quantity : Amount;
+    /// <summary>The rate for the month (set by MeterService; a set total divided by the quantity).</summary>
+    public double UnitPrice { get; init; }
     public bool Billed => InvoiceId is not null;
     public bool Waiting => PendingId is not null && InvoiceId is null;
 }

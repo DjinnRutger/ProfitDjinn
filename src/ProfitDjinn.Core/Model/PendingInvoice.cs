@@ -66,5 +66,15 @@ public sealed class PendingInvoiceLine
     /// <summary>A metered line that still follows its meter.</summary>
     public bool FollowsMeter => IsMetered && !Edited;
 
-    public double UnitPrice => Quantity != 0 ? Amount / Quantity : Amount;
+    /// <summary>Filled on load for metered lines: the meter's rate for the month.</summary>
+    public double? MeterUnitPrice { get; set; }
+
+    /// <summary>
+    /// A metered line that follows its meter shows the meter's rate, so a month at quantity 0 shows
+    /// $0.02, not $0.00, and typing a quantity in the form bills at that rate.
+    /// </summary>
+    public double UnitPrice => FollowsMeter && MeterUnitPrice is { } mp ? mp
+        : Quantity != 0 ? Amount / Quantity
+        : IsMetered && MeterUnitPrice is { } fallback ? fallback
+        : Amount;
 }
