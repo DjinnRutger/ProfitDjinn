@@ -18,8 +18,12 @@ public sealed record StripeLine(string Description, long AmountCents, decimal? Q
 public sealed record StripeInvoiceRequest(string CustomerId, IReadOnlyList<StripeLine> Lines, int DaysUntilDue,
     string LocalNumber, long LocalId, bool SendEmail, string IdempotencyBase);
 
-/// <summary>A Stripe invoice. Status is Stripe's: draft, open, paid, void, uncollectible.</summary>
-public sealed record StripeInvoiceRecord(string Id, string? Number, string? HostedUrl, string Status, bool Livemode, long AmountRemainingCents);
+/// <summary>A Stripe invoice. Status is Stripe's: draft, open, paid, void, uncollectible.
+/// 2.12: <paramref name="LatestRevision"/> is the invoice that replaced this one when it was edited
+/// in the Stripe Dashboard (Stripe voids the original); <paramref name="TotalCents"/> is its total,
+/// after any tax or discount Stripe added.</summary>
+public sealed record StripeInvoiceRecord(string Id, string? Number, string? HostedUrl, string Status, bool Livemode, long AmountRemainingCents,
+    string? LatestRevision = null, long TotalCents = 0);
 
 /// <summary>A paid invoice payment (Stripe's invoice_payment object).</summary>
 public sealed record StripeInvoicePaymentRecord(string Id, long AmountPaidCents, DateTime? PaidAtUtc, string? PaymentIntentId);
@@ -51,6 +55,9 @@ public interface IStripeGateway
     StripeInvoiceRecord CreateInvoice(StripeInvoiceRequest request);
 
     StripeInvoiceRecord Invoice(string id);
+
+    /// <summary>2.12. The invoice's line items as Stripe has them now, in order.</summary>
+    IReadOnlyList<StripeLine> InvoiceLines(string invoiceId);
 
     StripeInvoiceRecord Void(string id);
 

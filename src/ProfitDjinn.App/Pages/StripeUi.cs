@@ -254,8 +254,14 @@ public static class StripeUi
             _lastBackgroundProblem = ex.Message;
             return;
         }
+        if (result.WasBusy)
+        {
+            if (byUser) shell.ShowNotice(result.Summary()!);
+            return;
+        }
         var notice = result.Summary();
-        bool moneyIn = result.Payments.Count > 0 || result.FeesRecorded > 0 || result.MarkedPaidInStripe > 0;
+        // 2.12: an invoice edited in the Stripe Dashboard and copied here is news too, like money in.
+        bool moneyIn = result.Payments.Count > 0 || result.FeesRecorded > 0 || result.MarkedPaidInStripe > 0 || result.Revised.Count > 0;
         if (!byUser && !moneyIn)
         {
             // Only problems are left to say; repeat them only when they change.
@@ -266,7 +272,7 @@ public static class StripeUi
         _lastBackgroundProblem = null;
         if (notice is null)
         {
-            shell.ShowNotice(Notice.Info("Stripe is up to date: no new payments."));
+            shell.ShowNotice(Notice.Info("Stripe is up to date: no new payments or changes."));
             return;
         }
         if (moneyIn && reloadPage) shell.Reload(notice);
