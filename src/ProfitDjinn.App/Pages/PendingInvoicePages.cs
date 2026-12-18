@@ -49,6 +49,32 @@ public static class PendingUi
         });
     }
 
+    /// <summary>
+    /// Approve &amp; Send: links the customer to Stripe first if needed (always the user's choice),
+    /// says who Stripe will email, approves, then sends. The approval is saved before Stripe is
+    /// called, so a send refusal leaves an approved invoice and says why.
+    /// </summary>
+    public static async Task ApproveAndSendAsync(MainWindow shell, PendingInvoice p)
+    {
+        var store = shell.Store;
+        if (store.Stripe.LinkedCustomer(p.CustomerId) is null && !await StripeUi.ChooseCustomerAsync(shell, p.CustomerId)) return;
+        var link = store.Stripe.LinkedCustomer(p.CustomerId);
+        if (link is null) return;
+        string to = link.Data.Email.Length > 0
+            ? $"Stripe emails it with a payment link to {link.Data.Email}."
+            : "Stripe has no email for this customer and needs one to send. It is approved either way; add the email in Stripe, then use Send with Stripe on the invoice.";
+        if (!await shell.Confirm(
+                $"Approve the {Ui.Date(p.InvoiceDate)} invoice for {Who(p)} ({Ui.Money(p.Total)}) and send it with Stripe? It is created with the next invoice number. {to}",
+                "Approve & Send", title: "Approve and send this invoice?"))
+            return;
+        IssuedInvoice issued;
+        try { issued = store.RecurringInvoices.Approve(p.Id); }
+        catch (UserFacingException ex) { shell.ShowError(ex.Message); return; }
+        shell.Navigate(Routes.Invoice(shell, issued.InvoiceId), Notice.Info($"Invoice {issued.InvoiceNumber} approved. Sending it with Stripe..."));
+        var notice = await StripeUi.Run(shell, () => store.Stripe.SendApproved(new[] { issued }));
+        if (notice is not null) shell.Reload(notice);
+    }
+
     public static void Hold(MainWindow shell, PendingInvoice p) =>
         Run(shell, () => shell.Reload(p.IsHeld ? shell.Store.RecurringInvoices.Release(p.Id) : shell.Store.RecurringInvoices.Hold(p.Id)));
 
@@ -90,6 +116,7 @@ public sealed class PendingInvoicesPage : AppPage
     private readonly HashSet<long> _ticked = new();
     private readonly List<PendingInvoice> _all;
     private readonly Button _approveSelected;
+    private readonly Button? _sendSelected;
 
     public override string NavKey => "invoices";
     public override IReadOnlyList<Crumb> Crumbs => new[] { new Crumb("Invoices", () => Shell.Navigate(Routes.Invoices(Shell))), new Crumb("Pending Approval") };
@@ -100,12 +127,18 @@ public sealed class PendingInvoicesPage : AppPage
         var slice = Paging.Slice(_all, pageNumber);
         int held = _all.Count(p => p.IsHeld);
 
-        _approveSelected = Ui.Button("Approve Selected", "Btn.Success", "check2-all", ApproveSelected);
+        _approveSelected = Ui.Button("Approve Selected", "Btn.Success", "check2-all", () => ApproveSelected(send: false));
         _approveSelected.IsEnabled = false;
+        if (Store.Stripe.Enabled)
+        {
+            _sendSelected = Ui.Button("Approve & Send Selected", "Btn.OutlineSuccess", "send", () => ApproveSelected(send: true));
+            _sendSelected.IsEnabled = false;
+        }
         string lead = _all.Count == 0 ? "Nothing is waiting."
             : $"{_all.Count} waiting{(held > 0 ? $", {held} on hold" : "")}. Approving creates the invoice with the next number; nothing is sent.";
         var page = new StackPanel();
-        page.Children.Add(Ui.PageHeaderWithGlyph("hourglass-split", "Pending Approval", lead, null, _approveSelected));
+        page.Children.Add(Ui.PageHeaderWithGlyph("hourglass-split", "Pending Approval", lead, null,
+            _sendSelected is null ? new UIElement[] { _approveSelected } : new UIElement[] { _sendSelected, _approveSelected }));
 
         var columns = new List<Column<PendingInvoice>>
         {
@@ -148,25 +181,46 @@ public sealed class PendingInvoicesPage : AppPage
     {
         _approveSelected.IsEnabled = _ticked.Count > 0;
         _approveSelected.Content = _ticked.Count > 0 ? $"Approve Selected ({_ticked.Count})" : "Approve Selected";
+        if (_sendSelected is not null)
+        {
+            _sendSelected.IsEnabled = _ticked.Count > 0;
+            _sendSelected.Content = _ticked.Count > 0 ? $"Approve & Send Selected ({_ticked.Count})" : "Approve & Send Selected";
+        }
     }
 
-    private async void ApproveSelected()
+    /// <summary>
+    /// Approves the ticked invoices; with <paramref name="send"/>, then sends each with Stripe.
+    /// A customer not linked to Stripe is approved and reported as not sent (linking is done one
+    /// customer at a time, from the customer's page).
+    /// </summary>
+    private async void ApproveSelected(bool send)
     {
         var chosen = _all.Where(p => _ticked.Contains(p.Id) && !p.IsHeld).ToList();
         if (chosen.Count == 0) return;
-        if (!await Shell.Confirm(
-                $"Approve {chosen.Count} {(chosen.Count == 1 ? "invoice" : "invoices")} ({Ui.Money(PyMath.Sum(chosen, p => p.Total))})? Each is created with the next invoice number. Nothing is sent.",
-                "Approve", title: "Approve these invoices?"))
+        string n = chosen.Count == 1 ? "invoice" : "invoices";
+        string what = send
+            ? $"Approve {chosen.Count} {n} ({Ui.Money(PyMath.Sum(chosen, p => p.Total))}) and send each with Stripe? Each is created with the next invoice number, then Stripe emails it with a payment link. One that cannot be sent is still approved, and the notice says why."
+            : $"Approve {chosen.Count} {n} ({Ui.Money(PyMath.Sum(chosen, p => p.Total))})? Each is created with the next invoice number. Nothing is sent.";
+        if (!await Shell.Confirm(what, send ? "Approve & Send" : "Approve", title: send ? "Approve and send these invoices?" : "Approve these invoices?"))
             return;
-        Try(() =>
+        List<IssuedInvoice> approved;
+        List<string> problems;
+        try { (approved, problems) = Store.RecurringInvoices.ApproveMany(chosen.Select(p => p.Id)); }
+        catch (UserFacingException ex) { Shell.ShowError(ex.Message); return; }
+        var parts = new List<string>();
+        bool warn = problems.Count > 0;
+        if (send && approved.Count > 0)
         {
-            var (approved, problems) = Store.RecurringInvoices.ApproveMany(chosen.Select(p => p.Id));
-            var parts = new List<string>();
-            if (approved.Count > 0)
-                parts.Add($"{approved.Count} {(approved.Count == 1 ? "invoice" : "invoices")} approved: {string.Join(", ", approved.Select(i => i.InvoiceNumber))}. Nothing was sent.");
-            parts.AddRange(problems);
-            Shell.Reload(problems.Count > 0 ? Notice.Warning(string.Join(" ", parts)) : Notice.Success(string.Join(" ", parts)));
-        });
+            _approveSelected.IsEnabled = false;
+            if (_sendSelected is not null) _sendSelected.IsEnabled = false;
+            var sent = await StripeUi.Run(Shell, () => Store.Stripe.SendApproved(approved)!);
+            if (sent is not null) { parts.Add(sent.Message); warn |= sent.Kind == NoticeKind.Warning; }
+        }
+        else if (approved.Count > 0)
+            parts.Add($"{approved.Count} {(approved.Count == 1 ? "invoice" : "invoices")} approved: {string.Join(", ", approved.Select(i => i.InvoiceNumber))}. Nothing was sent.");
+        parts.AddRange(problems);
+        if (parts.Count == 0) { Shell.Reload(); return; }
+        Shell.Reload(warn ? Notice.Warning(string.Join(" ", parts)) : Notice.Success(string.Join(" ", parts)));
     }
 }
 
@@ -203,6 +257,9 @@ public sealed class PendingInvoicePage : AppPage
             Ui.Button("Cancel Invoice", "Btn.OutlineDanger", "x-lg", () => _ = PendingUi.CancelAsync(Shell, p, backToList: true)),
             Ui.Button("Approve", "Btn.Success", "check-lg", () => _ = PendingUi.ApproveAsync(Shell, p)),
         };
+        // Only Approve & Send reaches Stripe; plain Approve never sends, whatever the schedule's auto-send.
+        if (Store.Stripe.Enabled)
+            actions.Add(Ui.Button("Approve & Send", "Btn.Success", "send", () => _ = PendingUi.ApproveAndSendAsync(Shell, p)));
         var header = (DockPanel)Ui.PageHeader("Pending Invoice", " ",
             p.IsHeld ? Ui.Badge("On Hold", "secondary", big: true) : Ui.Badge("Pending Approval", "warningdark", big: true), actions.ToArray());
         var left = (StackPanel)header.Children[1];

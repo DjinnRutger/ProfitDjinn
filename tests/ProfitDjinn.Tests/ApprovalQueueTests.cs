@@ -1,8 +1,10 @@
 using Dapper;
 using ProfitDjinn.Core;
+using ProfitDjinn.Core.Data;
 using ProfitDjinn.Core.Model;
 using ProfitDjinn.Core.Rules;
 using ProfitDjinn.Core.Services;
+using ProfitDjinn.Core.StripePay;
 
 namespace ProfitDjinn.Tests;
 
@@ -248,5 +250,92 @@ public class ApprovalQueueTests
             Assert.Contains("require_approval", db.Query<string>("SELECT name FROM pragma_table_info('recurring_invoices')"));
         });
         Assert.Empty(store.RecurringInvoices.ListPending());
+    }
+
+    // ------------------------------------------------------------------ Stripe: Approve never sends, Approve & Send always does
+
+    private sealed record Env(Clock C, FakeStripeGateway Fake);
+
+    private static Env WithStripe()
+    {
+        var fake = new FakeStripeGateway();
+        var c = new Clock { Day = new DateOnly(2026, 12, 15) };
+        c.Store = new Store(Fixture.TempPaths(), () => c.Day, stripe: _ => fake);
+        c.Store.Settings.Set(SettingKeys.StripeEnabled, "true");
+        c.Store.Stripe.SaveKey("rk_test_51FakeKeyForProfitDjinnTests0000000000");
+        return new Env(c, fake);
+    }
+
+    private static long LinkedCustomer(Env e, string name, string email)
+    {
+        long id = e.C.Store.Customers.Create(new CustomerDraft(name, "", "", "", "", "", "", email, "", true)).Id;
+        e.C.Store.Stripe.CreateCustomer(id, despiteSimilar: false);
+        return id;
+    }
+
+    private static int Creates(Env e) => e.Fake.Current.Calls.Count(c => c == "create-invoice");
+
+    [Fact]
+    public void Plain_approve_sends_nothing_even_on_an_auto_send_schedule()
+    {
+        var e = WithStripe();
+        long schedule = Schedule(e.C, LinkedCustomer(e, "Harbor Light Dental", "office@example.com"), new DateOnly(2026, 12, 1));
+        e.C.Store.Stripe.SetAutoSend(schedule, true);
+
+        var run = e.C.R.GenerateDue();
+        Assert.Null(e.C.Store.Stripe.SendIssued(run.Created));   // what start-up does: drafts are not in Created
+        e.C.R.Approve(Assert.Single(e.C.R.ListPending()).Id);
+
+        Assert.Equal(0, Creates(e));
+        Assert.Single(e.C.Store.Invoices.List());
+    }
+
+    [Fact]
+    public void Approve_and_send_sends_each_once_without_auto_send()
+    {
+        var e = WithStripe();
+        Schedule(e.C, LinkedCustomer(e, "Harbor Light Dental", "office@example.com"), new DateOnly(2026, 11, 1));
+        e.C.R.GenerateDue();
+
+        var (approved, problems) = e.C.R.ApproveMany(e.C.R.ListPending().Select(p => p.Id));
+        var notice = e.C.Store.Stripe.SendApproved(approved);
+
+        Assert.Empty(problems);
+        Assert.Equal(2, Creates(e));
+        Assert.Equal(NoticeKind.Success, notice!.Kind);
+        Assert.All(approved, i => Assert.True(e.C.Store.Stripe.InvoiceLink(i.InvoiceId)!.IsOpen));
+        Assert.Contains("approved and sent with Stripe", notice.Message);
+    }
+
+    [Fact]
+    public void A_send_refusal_leaves_the_invoice_approved_and_the_rest_are_sent()
+    {
+        var e = WithStripe();
+        long noEmail = LinkedCustomer(e, "Northfield Book Club", "");
+        long notLinked = e.C.Store.Customers.Create(new CustomerDraft("Cedar Ridge Apartments", "", "", "", "", "", "", "manager@example.com", "", true)).Id;
+        long fine = LinkedCustomer(e, "Harbor Light Dental", "office@example.com");
+        foreach (long c in new[] { noEmail, notLinked, fine }) Schedule(e.C, c, new DateOnly(2026, 12, 1));
+        e.C.R.GenerateDue();
+
+        var (approved, _) = e.C.R.ApproveMany(e.C.R.ListPending().Select(p => p.Id));
+        var notice = e.C.Store.Stripe.SendApproved(approved)!;
+
+        Assert.Equal(3, approved.Count);
+        Assert.Equal(3, e.C.Store.Invoices.List().Count);
+        Assert.Equal(1, Creates(e));
+        Assert.Equal(NoticeKind.Warning, notice.Kind);
+        Assert.Contains("1 invoice approved and sent", notice.Message);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(notice.Message, "was approved but not sent").Count);
+    }
+
+    [Fact]
+    public void With_stripe_off_approve_and_send_says_nothing_was_sent()
+    {
+        var c = Open(new DateOnly(2026, 12, 15));
+        Schedule(c, Customer(c.Store), new DateOnly(2026, 12, 1));
+        c.R.GenerateDue();
+        var issued = c.R.Approve(c.R.ListPending()[0].Id);
+        Assert.Contains("Stripe is off", c.Store.Stripe.SendApproved(new[] { issued })!.Message);
+        Assert.Null(c.Store.Stripe.SendApproved(Array.Empty<IssuedInvoice>()));
     }
 }

@@ -481,6 +481,42 @@ public sealed class StripeService
         return problems.Count > 0 ? Notice.Warning(text) : Notice.Info(text);
     }
 
+    /// <summary>
+    /// 2.13. Approve &amp; Send: sends each invoice just approved from the Pending Approval queue,
+    /// whatever the schedule's auto-send setting (approval is the user's go-ahead; plain Approve
+    /// sends nothing). Called after the approval has been saved, so a refusal leaves the invoice
+    /// approved and is reported, and the rest are still sent. Each goes through
+    /// <see cref="SendInvoice"/>, so every send refusal applies.
+    /// </summary>
+    public Notice? SendApproved(IEnumerable<IssuedInvoice> approved)
+    {
+        var list = approved.ToList();
+        if (list.Count == 0) return null;
+        if (!Enabled)
+            return Notice.Warning($"{Plural(list.Count)} approved but not sent: Stripe is off. Turn it on in Settings > Online Payments, then use Send with Stripe on each invoice.");
+        var sent = new List<string>();
+        var problems = new List<string>();
+        foreach (var i in list)
+        {
+            try
+            {
+                SendInvoice(i.InvoiceId);
+                sent.Add(i.InvoiceNumber);
+            }
+            catch (UserFacingException e)
+            {
+                problems.Add($"Invoice {i.InvoiceNumber} ({i.CustomerName}) was approved but not sent with Stripe: {e.Message}");
+            }
+        }
+        var parts = new List<string>();
+        if (sent.Count > 0) parts.Add($"{Plural(sent.Count)} approved and sent with Stripe: {string.Join(", ", sent)}.");
+        parts.AddRange(problems);
+        string text = string.Join(" ", parts);
+        return problems.Count > 0 ? Notice.Warning(text) : Notice.Success(text);
+
+        static string Plural(int n) => n == 1 ? "1 invoice" : $"{n} invoices";
+    }
+
     // ------------------------------------------------------------------ sync
 
     /// <summary>
