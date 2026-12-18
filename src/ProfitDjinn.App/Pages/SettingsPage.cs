@@ -95,12 +95,19 @@ public sealed class SettingsPage : AppPage
         }
 
         // ---- section list
+        // 2.12: a feature's own section is left out of the list while the feature is off (as of the
+        // last save; saving reloads the page). It is still built above, so its settings never fall
+        // into "Advanced", and a link straight to it opens Business instead.
+        var hidden = new HashSet<string>();
+        if (!Store.WorkOrders.Enabled) hidden.Add("workorders");
+        if (!Store.PurchaseOrders.Enabled) hidden.Add("purchaseorders");
+        if (wanted is not null && hidden.Contains(wanted)) wanted = null;
         var list = new StackPanel { Margin = new Thickness(0, 6, 0, 6) };
         foreach (var sec in sections)
         {
             var item = NavItem(sec);
             _sections[sec.Key] = (item, _sections[sec.Key].Body);
-            list.Children.Add(item);
+            if (!hidden.Contains(sec.Key)) list.Children.Add(item);
         }
         var listCard = Ui.Card(list, bodyPadding: new Thickness(0));
         listCard.VerticalAlignment = VerticalAlignment.Top;

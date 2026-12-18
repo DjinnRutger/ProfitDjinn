@@ -85,6 +85,7 @@ try {
     if (Is-On "Purchase orders") { throw "Purchase orders should start off." }
     if (Is-On "Vendors") { throw "Vendors should start off." }
     if ((Find-All "Purchase Orders" ([System.Windows.Automation.ControlType]::Button)).Count -ne 0) { throw "Purchase Orders is in the sidebar while off." }
+    if ((Find-All "Purchase Orders settings" ([System.Windows.Automation.ControlType]::Button)).Count -ne 0) { throw "The Purchase Orders settings section is listed while off." }
   }
   Step "turning Purchase orders on turns Vendors on and holds it" {
     Toggle "Purchase orders"
