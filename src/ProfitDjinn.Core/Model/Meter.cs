@@ -73,6 +73,11 @@ public sealed record MeterValue(
     string? InvoiceNumber,
     long? PendingId)
 {
+    /// <summary>The values typed for this month (null = the default), for the form that edits them.</summary>
+    public double? SetQuantity { get; init; }
+    public double? SetUnitPrice { get; init; }
+    public double? SetTotal { get; init; }
+
     public double UnitPrice => Quantity != 0 ? Amount / Quantity : Amount;
     public bool Billed => InvoiceId is not null;
     public bool Waiting => PendingId is not null && InvoiceId is null;

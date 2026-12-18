@@ -277,7 +277,10 @@ public sealed class MeterService
         double price = row?.UnitPrice ?? m.DefaultUnitPrice;
         double amount = row?.Total ?? PyMath.Round(qty * price, 2);
         bool changed = row is not null && (row.Quantity is not null || row.UnitPrice is not null || row.Total is not null);
-        return new MeterValue(m, period, qty, amount, changed, row?.InvoiceId, number, row?.PendingId);
+        return new MeterValue(m, period, qty, amount, changed, row?.InvoiceId, number, row?.PendingId)
+        {
+            SetQuantity = row?.Quantity, SetUnitPrice = row?.UnitPrice, SetTotal = row?.Total,
+        };
     }
 
     private static Dictionary<long, string> Numbers(SqliteConnection db, SqliteTransaction? tx, IEnumerable<MeterPeriodRow> rows)

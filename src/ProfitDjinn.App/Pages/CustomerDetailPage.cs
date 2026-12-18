@@ -132,6 +132,8 @@ public sealed class CustomerDetailPage : AppPage
 
         // ---- 2.4: recurring invoices, above the history, only once there is one
         var right = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
+        // 2.14: this month's meters, while Meters is on (or the customer has meters).
+        if (MeterUi.CustomerCard(Shell, c) is { } meters) right.Children.Add(meters.Margin(0, 0, 0, 24));
         var schedules = Store.RecurringInvoices.List(c.Id);
         if (schedules.Count > 0)
             right.Children.Add(Ui.Card(RecurringInvoicesPage.Table(Shell, schedules, showCustomer: false), "Recurring Invoices", "arrow-repeat", "Success",
@@ -149,7 +151,7 @@ public sealed class CustomerDetailPage : AppPage
 
     private async void Delete()
     {
-        if (!await Shell.Confirm($"Delete {_c.Name}? This also deletes all their invoices, their work order and any recurring invoices.", "Delete", danger: true)) return;
+        if (!await Shell.Confirm($"Delete {_c.Name}? This also deletes all their invoices, their work order, any recurring invoices and their meters.", "Delete", danger: true)) return;
         Try(() => Shell.Navigate(Routes.Customers(Shell), Store.Customers.Delete(_c.Id)));
     }
 }

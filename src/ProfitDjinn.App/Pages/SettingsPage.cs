@@ -328,6 +328,28 @@ public sealed class SettingsPage : AppPage
         }
         foreach (var sw in new[] { expenses, orders }) { sw.Checked += (_, _) => Hold(); sw.Unchecked += (_, _) => Hold(); }
         Hold();
+
+        // 2.14: meters are made from service items, so Items is held on while Meters is on, the
+        // same way as Vendors above (ItemService.Enabled reads the same rule; only the user's own
+        // Items choice is saved).
+        bool ownItems = Store.Settings.GetBool(SettingKeys.ItemsEnabled);
+        var items = Switch(SettingKeys.ItemsEnabled, ownItems);
+        var meters = Switch(SettingKeys.MetersEnabled, Store.Meters.Enabled);
+        bool holdingItems = false;
+        items.Checked += (_, _) => { if (!holdingItems) ownItems = true; };
+        items.Unchecked += (_, _) => { if (!holdingItems) ownItems = false; };
+        _readers[SettingKeys.ItemsEnabled] = () => ownItems ? "true" : "false";
+        void HoldItems()
+        {
+            bool needed = meters.IsChecked == true;
+            holdingItems = true;
+            items.IsChecked = needed || ownItems;
+            holdingItems = false;
+            items.IsEnabled = !needed;
+        }
+        meters.Checked += (_, _) => HoldItems();
+        meters.Unchecked += (_, _) => HoldItems();
+        HoldItems();
         return Ui.Stack(0,
         SwitchRow(SettingKeys.WorkOrdersEnabled, "Work orders",
             "A running tab per customer: log work as you do it, then bill it onto an invoice. Off hides Work Orders, the customer page's Work Order button and the Unbilled Work tile.",
@@ -336,8 +358,11 @@ public sealed class SettingsPage : AppPage
             "The Revenue page: income by month, year and customer. Off hides it from the sidebar; the dashboard still shows this year's revenue.",
             Switch(SettingKeys.RevenueEnabled, Store.Reports.RevenueEnabled)),
         SwitchRow(SettingKeys.ItemsEnabled, "Service items",
-            "A saved price list you can quick-add onto invoices. Off hides Items and the invoice Quick-add list; saved items are kept.",
-            Switch(SettingKeys.ItemsEnabled, Store.Items.Enabled)),
+            "A saved price list you can quick-add onto invoices. Off hides Items and the invoice Quick-add list; saved items are kept. Meters needs it, so it stays on while Meters is on.",
+            items),
+        SwitchRow(SettingKeys.MetersEnabled, "Meters",
+            "Adds Meters to the sidebar: usage per customer (AI, SMS, hosting...) with a default quantity and price, set month by month. A recurring invoice's metered lines bill it; a $0 line is left off. Off hides Meters; metered lines already on recurring invoices keep billing.",
+            meters),
         SwitchRow(SettingKeys.VendorsEnabled, "Vendors",
             "The businesses you buy from. Expenses and purchase orders both need it, so it stays on while either of them is on.",
             vendors),
